@@ -61,6 +61,10 @@ struct RecorderView: View {
                     AidsOverlay(camera: camera, aids: preset.aids, fill: preset.camera.previewFill,
                                 landscapeUI: layoutKey.isLandscape)
 
+                    if preset.aids.level {
+                        LevelOverlay(layout: layoutKey)
+                    }
+
                     PrompterOverlay(screen: geo.size, layoutKey: layoutKey, engine: engine,
                                     text: scriptText, editing: $editingLayout, showBar: true)
                 }

@@ -203,6 +203,8 @@ struct AidsConfig: Codable, Equatable {
     var zebraThreshold: Double = 95
     var guide: GuideMode = .centre
     var ghostOpacity: Double = 0
+    /// Tripod level overlay (shown on demand).
+    var level: Bool = false
 }
 
 struct UIConfig: Codable, Equatable {

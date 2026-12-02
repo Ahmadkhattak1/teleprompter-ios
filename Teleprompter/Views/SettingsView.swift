@@ -214,6 +214,7 @@ struct SettingsView: View {
                     if p.aids.zebras {
                         SliderRow(title: "Zebra level", value: $settings.active.aids.zebraThreshold, range: 90...100, step: 1, format: "%.0f%%")
                     }
+                    Toggle("Tripod level", isOn: $settings.active.aids.level)
                     Picker("Framing guide", selection: $settings.active.aids.guide) {
                         Text("Off").tag(GuideMode.off)
                         Text("Centre").tag(GuideMode.centre)
