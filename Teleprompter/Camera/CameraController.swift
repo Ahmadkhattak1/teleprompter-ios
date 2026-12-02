@@ -430,7 +430,7 @@ final class CameraController: NSObject {
         }
         if let kelvin = p.whiteBalance.mode.presetKelvin ?? (p.whiteBalance.mode == .kelvin ? p.whiteBalance.kelvin : nil),
            device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
-            let fromK = device.temperatureAndTintValues(for: device.deviceWhiteBalanceGains).temperature
+            let fromK = Self.currentKelvin(device)
             rampValues(from: [fromK], to: [Float(kelvin)], ramp: ramp) { d, v in
                 d.setWhiteBalanceModeLocked(with: Self.gains(kelvin: v[0], device: d), completionHandler: nil)
             }
@@ -453,6 +453,18 @@ final class CameraController: NSObject {
                 d.unlockForConfiguration()
             }
         }
+    }
+
+    /// The device's current white balance in kelvin. The gains it reports can briefly fall outside
+    /// 1...maxWhiteBalanceGain (e.g. while the app is interrupted by a screenshot), and
+    /// temperatureAndTintValues(for:) throws an Objective-C exception for those, so clamp first.
+    private static func currentKelvin(_ device: AVCaptureDevice) -> Float {
+        var g = device.deviceWhiteBalanceGains
+        let maxG = device.maxWhiteBalanceGain
+        g.redGain = min(max(g.redGain, 1), maxG)
+        g.greenGain = min(max(g.greenGain, 1), maxG)
+        g.blueGain = min(max(g.blueGain, 1), maxG)
+        return device.temperatureAndTintValues(for: g).temperature
     }
 
     private static func gains(kelvin: Float, device: AVCaptureDevice) -> AVCaptureDevice.WhiteBalanceGains {
@@ -697,7 +709,7 @@ final class CameraController: NSObject {
         if let d = currentDevice {
             isoReading = d.iso
             shutterReading = CMTimeGetSeconds(d.exposureDuration)
-            kelvinReading = Double(d.temperatureAndTintValues(for: d.deviceWhiteBalanceGains).temperature)
+            kelvinReading = Double(Self.currentKelvin(d))
             lensPositionReading = d.lensPosition
         }
 
