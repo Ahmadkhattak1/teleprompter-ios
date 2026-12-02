@@ -333,6 +333,7 @@ final class CameraController: NSObject {
             }
         }
         session.commitConfiguration()
+        Self.logDynamicAspect(device)
         videoOutput.connection(with: .video)?.isEnabled = p.aids.zebras || recorder.state != .idle
 
         applyImageControls(p, ramp: false)
@@ -755,6 +756,25 @@ final class CameraController: NSObject {
             return Self.norm(up + 180)
         }
         return up
+    }
+
+    /// Diagnostics: which formats of this camera can change aspect ratio (iOS 26 square sensors).
+    static func logDynamicAspect(_ device: AVCaptureDevice) {
+        guard #available(iOS 26.0, *) else { NSLog("AYK aspect: iOS < 26"); return }
+        let active = device.activeFormat
+        let ad = CMVideoFormatDescriptionGetDimensions(active.formatDescription)
+        NSLog("AYK aspect: device %@ active %dx%d current %@ dynamicDims %dx%d centerStage %d",
+              device.localizedName, ad.width, ad.height, device.dynamicAspectRatio?.rawValue ?? "nil",
+              device.dynamicDimensions.width, device.dynamicDimensions.height, active.isCenterStageSupported ? 1 : 0)
+        for f in device.formats {
+            let ratios = f.supportedDynamicAspectRatios
+            guard !ratios.isEmpty else { continue }
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            let fps = f.videoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0
+            let fov = ratios.map { "\($0.rawValue)=\(String(format: "%.1f", f.videoFieldOfView(for: $0, geometricDistortionCorrected: false)))" }
+            NSLog("AYK aspect: format %dx%d %.0ffps hdr %d ratios %@", d.width, d.height, fps,
+                  f.supportedColorSpaces.contains(.HLG_BT2020) ? 1 : 0, fov.joined(separator: " "))
+        }
     }
 
     static func norm(_ a: CGFloat) -> CGFloat {
