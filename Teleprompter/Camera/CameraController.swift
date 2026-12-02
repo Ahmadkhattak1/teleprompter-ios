@@ -277,7 +277,7 @@ final class CameraController: NSObject {
             self.lensLabel = lensLabel
             self.formatSummary = summary
             self.hdrActive = hdr
-            self.problems = problems + self.audioProblems
+            self.problems = problems
             self.isoRange = isoRange
             self.shutterRange = minShutter...max(maxShutter, minShutter)
             self.frameSize = p.format.orientation == .landscape
@@ -300,7 +300,8 @@ final class CameraController: NSObject {
 
     // MARK: - Audio (session queue)
 
-    @ObservationIgnored private var audioProblems: [String] = []
+    /// Mic issues, shown in Settings › Audio (not on the recording screen).
+    var audioProblems: [String] = []
 
     private func configureAudioSession(_ a: AudioConfig) {
         let s = AVAudioSession.sharedInstance()
@@ -332,7 +333,7 @@ final class CameraController: NSObject {
                 issues.append("This mic doesn't allow manual gain.")
             }
         }
-        audioProblems = issues
+        DispatchQueue.main.async { self.audioProblems = issues }
         // Re-add the mic so capture follows the new route.
         session.beginConfiguration()
         addAudioInput()
@@ -772,11 +773,10 @@ final class CameraController: NSObject {
                     over = row.load(fromByteOffset: x, as: UInt8.self) >= limit8
                 }
                 if over {
+                    // Plain mask; the stripes are drawn on screen at full resolution.
                     any = true
-                    let stripe = ((mx + my) / 3) % 2 == 0
                     let i = (my * mw + mx) * 4
-                    let c: UInt8 = stripe ? 255 : 0
-                    rgba[i] = c; rgba[i + 1] = c; rgba[i + 2] = c; rgba[i + 3] = 170
+                    rgba[i] = 255; rgba[i + 1] = 255; rgba[i + 2] = 255; rgba[i + 3] = 255
                 }
             }
         }

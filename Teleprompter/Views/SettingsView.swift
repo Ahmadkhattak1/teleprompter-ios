@@ -137,6 +137,9 @@ struct SettingsView: View {
                             AudioMeter(db: camera.audioPeakDB).scaleEffect(1.4)
                         }
                     }
+                    ForEach(camera.audioProblems, id: \.self) {
+                        Label($0, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
+                    }
                     if camera.warnings.contains(.voiceIsolation) {
                         Button("Voice Isolation is on. Turn it off…") { camera.showMicModes() }
                             .foregroundStyle(.yellow)
@@ -247,7 +250,8 @@ struct SettingsView: View {
                     Text("Tokens: {preset} {script} {NN} and date parts like {yyyyMMdd-HHmmss}. Takes and sidecars are in the Files app under On My iPhone › AYK Teleprompter.")
                 }
 
-                Section {
+                Section("Advanced") {
+                    NavigationLink("Settings as JSON") { JSONSettingsView() }
                     Button("Reset this preset to defaults", role: .destructive) { confirmReset = true }
                 }
             }
@@ -277,6 +281,11 @@ struct SettingsView: View {
             Button("Save current settings as…") {
                 newPresetName = ""
                 askingName = true
+            }
+            if settings.presets.count > 1 {
+                Button("Delete \"\(settings.activePresetName)\"", role: .destructive) {
+                    settings.deletePreset(settings.activePresetName)
+                }
             }
         }
     }

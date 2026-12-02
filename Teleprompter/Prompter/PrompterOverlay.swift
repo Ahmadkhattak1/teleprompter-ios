@@ -21,60 +21,52 @@ struct PrompterOverlay: View {
 
     var body: some View {
         let f = frame
-        PrompterTextView(text: text, config: settings.active.prompter, engine: engine,
-                         rewindToken: engine.rewindToken, backLineToken: engine.backLineToken,
-                         lineStartToken: engine.lineStartToken, interactive: !editing)
-            .frame(width: max(f.width, 1), height: max(f.height, 1))
-            .overlay {
-                if editing { editChrome }
-            }
-            .overlay(alignment: .bottom) {
-                if showBar {
-                    controlBar
-                        .fixedSize()
-                        .alignmentGuide(.bottom) { d in d[.top] - 6 }
+        ZStack {
+            PrompterTextView(text: text, config: settings.active.prompter, engine: engine,
+                             rewindToken: engine.rewindToken, backLineToken: engine.backLineToken,
+                             lineStartToken: engine.lineStartToken, interactive: !editing)
+                .frame(width: max(f.width, 1), height: max(f.height, 1))
+                .overlay {
+                    if editing { editChrome }
                 }
+                .position(x: f.midX, y: f.midY)
+                .gesture(moveGesture, including: editing ? .all : .subviews)
+
+            // Controls sit fully below the box so they never cover the text.
+            if showBar {
+                controlBar
+                    .fixedSize()
+                    .position(x: f.midX, y: f.maxY + 10 + Self.barHeight / 2)
             }
-            .position(x: f.midX, y: f.midY)
-            .gesture(moveGesture, including: editing ? .all : .subviews)
-            .onChange(of: layoutKey) { _, _ in
-                liveFrame = nil
-                dragStartFrame = nil
-            }
+        }
+        .onChange(of: layoutKey) { _, _ in
+            liveFrame = nil
+            dragStartFrame = nil
+        }
     }
 
     // MARK: Bar under the box
 
+    static let barHeight: CGFloat = 52
+
     private var controlBar: some View {
-        HStack(spacing: 2) {
-            barButton(editing ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right",
-                      tint: editing ? .yellow : .white) { editing.toggle() }
+        HStack(spacing: 12) {
             if editing {
-                barButton("arrow.uturn.backward") { settings.resetBox(for: layoutKey) }
+                CircleButton(system: "arrow.uturn.backward") { settings.resetBox(for: layoutKey) }
             } else {
-                barButton("backward.end.fill") { engine.rewind() }
-                barButton("minus") { changeSpeed(-0.1) }
+                CircleButton(system: "minus") { changeSpeed(-0.1) }
                 Text(String(format: "%.1f×", settings.active.prompter.speed))
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .font(.system(size: 17, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(engine.isPlaying ? .yellow : .white)
-                    .frame(minWidth: 40)
-                barButton("plus") { changeSpeed(0.1) }
+                    .frame(minWidth: 52, minHeight: 44)
+                    .background(Capsule().fill(.black.opacity(0.45)))
+                CircleButton(system: "plus") { changeSpeed(0.1) }
             }
+            CircleButton(system: editing ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right",
+                         tint: editing ? .yellow : .white) { editing.toggle() }
         }
-        .padding(.horizontal, 4)
-        .background(Capsule().fill(.black.opacity(0.55)))
-    }
-
-    private func barButton(_ system: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 44, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        .frame(height: Self.barHeight)
     }
 
     private func changeSpeed(_ delta: Double) {

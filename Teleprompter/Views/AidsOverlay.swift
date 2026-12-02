@@ -12,11 +12,14 @@ struct AidsOverlay: View {
             let rect = videoRect(in: geo.size)
             ZStack(alignment: .topLeading) {
                 if aids.zebras, let img = camera.zebraImage {
-                    Image(decorative: img, scale: 1)
-                        .interpolation(.none)
-                        .resizable()
+                    ZebraStripes()
                         .frame(width: rect.width, height: rect.height)
-                        .scaleEffect(x: camera.previewIsMirrored ? -1 : 1, y: 1)
+                        .mask {
+                            Image(decorative: img, scale: 1)
+                                .interpolation(.medium)
+                                .resizable()
+                                .scaleEffect(x: camera.previewIsMirrored ? -1 : 1, y: 1)
+                        }
                         .offset(x: rect.minX, y: rect.minY)
                 }
                 if aids.guide != .off {
@@ -66,5 +69,24 @@ struct GuideShape: Shape {
             p.move(to: CGPoint(x: c.x, y: c.y - s)); p.addLine(to: CGPoint(x: c.x, y: c.y + s))
         }
         return p
+    }
+}
+
+/// Classic diagonal zebra stripes.
+struct ZebraStripes: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let spacing: CGFloat = 10
+            var path = Path()
+            var x: CGFloat = -size.height
+            while x < size.width {
+                path.move(to: CGPoint(x: x, y: size.height))
+                path.addLine(to: CGPoint(x: x + size.height, y: 0))
+                x += spacing
+            }
+            ctx.stroke(path, with: .color(.white.opacity(0.8)), lineWidth: 3)
+            ctx.stroke(path.offsetBy(dx: 5, dy: 0), with: .color(.black.opacity(0.5)), lineWidth: 2)
+        }
+        .drawingGroup()
     }
 }

@@ -16,6 +16,16 @@ struct RecorderView: View {
     @State private var review: TakeRef?
     @State private var takeCount = 0
     @State private var scrollStartTask: Task<Void, Never>?
+    @State private var expandedControl: QuickControls.Control?
+    @State private var focusPoint: CGPoint?
+    @State private var dismissedProblems: [String] = []
+    @State private var countdown: Int?
+    @State private var countdownTask: Task<Void, Never>?
+    @State private var hideTask: Task<Void, Never>?
+    @State private var savedBrightness: CGFloat?
+    @State private var toast: String?
+    @State private var askedDND = false
+    @State private var showDNDPrompt = false
 
     enum SheetKind: String, Identifiable {
         case scripts, settings, takes
@@ -35,33 +45,67 @@ struct RecorderView: View {
                 ZStack {
                     CameraPreview(camera: camera, fill: preset.camera.previewFill)
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
+                        .onTapGesture(coordinateSpace: .local) { loc in
+                            handlePreviewTap(loc, size: geo.size)
+                        }
+                        .overlay {
+                            if let pt = focusPoint {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color.yellow, lineWidth: 1.5)
+                                    .frame(width: 70, height: 70)
+                                    .position(pt)
+                                    .allowsHitTesting(false)
+                            }
                         }
 
                     AidsOverlay(camera: camera, aids: preset.aids, fill: preset.camera.previewFill,
                                 landscapeUI: layoutKey.isLandscape)
 
                     PrompterOverlay(screen: geo.size, layoutKey: layoutKey, engine: engine,
-                                    text: scriptText, editing: $editingLayout, showBar: chromeVisible)
+                                    text: scriptText, editing: $editingLayout, showBar: true)
                 }
                 .onAppear { layoutKey = LayoutKey.current(for: geo.size) }
                 .onChange(of: geo.size) { _, size in layoutKey = LayoutKey.current(for: size) }
             }
             .ignoresSafeArea()
 
+            KeyCatcher(enabled: sheet == nil && review == nil) { handleKey($0) }
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+
             if camera.access == .denied {
                 permissionMessage
             }
 
-            VStack(spacing: 6) {
-                if !camera.problems.isEmpty && !camera.isRecording {
-                    ProblemBanner(problems: camera.problems)
-                }
-                Spacer()
+            if let n = countdown {
+                Text("\(n)")
+                    .font(.system(size: 120, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .shadow(radius: 10)
+                    .transition(.scale.combined(with: .opacity))
+                    .id(n)
+                    .allowsHitTesting(false)
             }
-            .padding(.top, layoutKey.isLandscape ? 8 : 60)
-            .padding(.horizontal, 16)
+
+            if let toast {
+                Text(toast)
+                    .font(.headline)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Capsule().fill(.black.opacity(0.75)))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .allowsHitTesting(false)
+            }
+
+            if !camera.problems.isEmpty && !camera.isRecording && dismissedProblems != camera.problems {
+                ProblemBanner(problems: camera.problems) { dismissedProblems = camera.problems }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .padding(.horizontal, 24)
+            }
+
+            if layoutKey.isLandscape, let c = expandedControl {
+                QuickControlEditor(camera: camera, control: c) { expandedControl = nil }
+                    .padding(.horizontal, 90)
+            }
 
             controlsPanel
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: panelAlignment)
@@ -79,11 +123,26 @@ struct RecorderView: View {
             if phase == .active { camera.resume() }
         }
         .onChange(of: camera.isRecording) { _, recording in
-            if !recording {
+            if recording {
+                setBrightness(full: preset.ui.maxBrightness)
+                scheduleAutoHide()
+            } else {
                 scrollStartTask?.cancel()
+                hideTask?.cancel()
                 engine.log = nil
                 if preset.prompter.linkToRecord { engine.pause() }
+                setBrightness(full: false)
+                withAnimation { chromeVisible = true }
             }
+        }
+        .onChange(of: chromeVisible) { _, visible in
+            if visible && camera.isRecording { scheduleAutoHide() }
+        }
+        .alert("Turn on Do Not Disturb?", isPresented: $showDNDPrompt) {
+            Button("Record") { beginCountdown() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A call or notification can interrupt a take. Swipe down from the top right and turn on a Focus first. This reminder shows once per launch; turn it off in Settings › Files.")
         }
         .onChange(of: camera.finishedTake) { _, url in
             guard let url else { return }
@@ -122,11 +181,95 @@ struct RecorderView: View {
 
     // MARK: - Actions
 
+    /// Record button / volume buttons / Camera Control.
     private func toggleRecording() {
         if camera.isRecording {
             camera.stopRecording()
+        } else if countdown != nil {
+            cancelCountdown()
         } else {
+            requestStart()
+        }
+    }
+
+    private func requestStart() {
+        if preset.files.dndPrompt && !askedDND {
+            askedDND = true
+            showDNDPrompt = true
+            return
+        }
+        beginCountdown()
+    }
+
+    /// Countdown, then record. The text starts when the count reaches zero.
+    private func beginCountdown() {
+        let n = preset.prompter.countdownSec
+        guard n > 0 else { startRecording(); return }
+        expandedControl = nil
+        editingLayout = false
+        countdownTask?.cancel()
+        countdownTask = Task { @MainActor in
+            for i in stride(from: n, through: 1, by: -1) {
+                withAnimation(.easeOut(duration: 0.2)) { countdown = i }
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
+            countdown = nil
             startRecording()
+        }
+    }
+
+    private func cancelCountdown() {
+        countdownTask?.cancel()
+        countdown = nil
+    }
+
+    /// Retake: mark the time, jump the text back to the start of the current line, keep recording.
+    private func retake() {
+        guard camera.isRecording else { return }
+        camera.sidecar?.retake(line: engine.currentLine)
+        engine.jumpToLineStart()
+        showToast("Retake marked · line \(engine.currentLine + 1)")
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation { toast = text }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.2))
+            if toast == text { withAnimation { toast = nil } }
+        }
+    }
+
+    /// Bluetooth page-turner / keyboard.
+    private func handleKey(_ key: String) {
+        let k = preset.prompter.keys
+        if k.playPause.contains(key) { engine.toggle() }
+        else if k.backLine.contains(key) { engine.backOneLine() }
+        else if k.faster.contains(key) { settings.active.prompter.speed = min(((preset.prompter.speed + 0.1) * 10).rounded() / 10, 10) }
+        else if k.slower.contains(key) { settings.active.prompter.speed = max(((preset.prompter.speed - 0.1) * 10).rounded() / 10, 0.1) }
+        else if k.retake.contains(key) { retake() }
+    }
+
+    private func scheduleAutoHide() {
+        hideTask?.cancel()
+        let delay = preset.ui.autoHideSec
+        guard delay > 0 else { return }
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            if !Task.isCancelled && camera.isRecording && expandedControl == nil {
+                withAnimation(.easeInOut(duration: 0.4)) { chromeVisible = false }
+            }
+        }
+    }
+
+    private func setBrightness(full: Bool) {
+        guard let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen else { return }
+        if full {
+            if savedBrightness == nil { savedBrightness = screen.brightness }
+            screen.brightness = 1
+        } else if let b = savedBrightness {
+            screen.brightness = b
+            savedBrightness = nil
         }
     }
 
@@ -148,6 +291,26 @@ struct RecorderView: View {
                 try? await Task.sleep(for: .seconds(delay))
                 if !Task.isCancelled && camera.isRecording { engine.play() }
             }
+        }
+    }
+
+    /// Tap near an edge shows / hides the controls; anywhere else focuses there.
+    private func handlePreviewTap(_ loc: CGPoint, size: CGSize) {
+        if expandedControl != nil {
+            expandedControl = nil
+            return
+        }
+        let edge: CGFloat = 70
+        let nearEdge = loc.x < edge || loc.y < edge || loc.x > size.width - edge || loc.y > size.height - edge
+        if nearEdge || !chromeVisible {
+            withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
+            return
+        }
+        camera.focus(atLayerPoint: loc)
+        focusPoint = loc
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            if focusPoint == loc { focusPoint = nil }
         }
     }
 
@@ -174,10 +337,15 @@ struct RecorderView: View {
                          : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
 
         return outer {
+            if !side, let c = expandedControl {
+                QuickControlEditor(camera: camera, control: c) { expandedControl = nil }
+            }
             if layoutKey == .landscapeCameraRight {
                 inner { mainGroup }
                 if chromeVisible && showLenses { inner { lensGroup } }
+                QuickControls(camera: camera, vertical: side, expanded: $expandedControl)
             } else {
+                QuickControls(camera: camera, vertical: side, expanded: $expandedControl)
                 if chromeVisible && showLenses { inner { lensGroup } }
                 inner { mainGroup }
             }
@@ -209,10 +377,32 @@ struct RecorderView: View {
                     .lineLimit(1)
             }
             AudioMeter(db: camera.audioPeakDB)
+            if chromeVisible || camera.isRecording {
+                Text("\(camera.storageMinutesLeft) min")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(camera.warnings.contains(.lowStorage) ? .red : .white.opacity(0.7))
+            }
+            ForEach(Array(camera.warnings).sorted { $0.rawValue < $1.rawValue }) { w in
+                Text(Self.shortWarning(w))
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.red)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(Capsule().fill(.black.opacity(0.45)))
+    }
+
+    static func shortWarning(_ w: CameraWarning) -> String {
+        switch w {
+        case .droppedFrames: return "DROPPED FRAMES"
+        case .hot: return "HOT"
+        case .lowStorage: return "LOW STORAGE"
+        case .lowBattery: return "BATTERY"
+        case .lowLight: return "LOW LIGHT"
+        case .orientation: return "TURN PHONE"
+        case .voiceIsolation: return "VOICE ISOLATION"
+        }
     }
 
     private var showLenses: Bool { camera.position == .back && camera.lenses.count > 1 }
@@ -231,22 +421,25 @@ struct RecorderView: View {
         }
     }
 
-    /// Symmetric row: two buttons, record, two buttons.
+    /// Symmetric row: two buttons, record, two buttons. While recording: Retake and Stop only.
     @ViewBuilder private var mainGroup: some View {
-        if chromeVisible {
-            CircleButton(system: "doc.text") { sheet = .scripts }
-                .disabled(camera.isRecording)
-            CircleButton(system: "film.stack", badge: takeCount) { sheet = .takes }
-                .disabled(camera.isRecording)
-        }
-        RecordButton(isRecording: camera.isRecording) { toggleRecording() }
-        if chromeVisible {
-            CircleButton(system: "arrow.triangle.2.circlepath.camera") {
-                settings.active.camera.position = preset.camera.position == .front ? .back : .front
+        if camera.isRecording {
+            RetakeButton { retake() }
+            RecordButton(isRecording: true, holdToStop: preset.ui.holdToStop,
+                         onHint: { showToast("Hold to stop") }) { camera.stopRecording() }
+            Color.clear.frame(width: 56, height: 56)
+        } else {
+            if chromeVisible {
+                CircleButton(system: "doc.text") { sheet = .scripts }
+                CircleButton(system: "film.stack", badge: takeCount) { sheet = .takes }
             }
-            .disabled(camera.isRecording)
-            CircleButton(system: "gearshape") { sheet = .settings }
-                .disabled(camera.isRecording)
+            RecordButton(isRecording: false, holdToStop: false, onHint: {}) { toggleRecording() }
+            if chromeVisible {
+                CircleButton(system: "arrow.triangle.2.circlepath.camera") {
+                    settings.active.camera.position = preset.camera.position == .front ? .back : .front
+                }
+                CircleButton(system: "gearshape") { sheet = .settings }
+            }
         }
     }
 
@@ -275,19 +468,28 @@ struct TakeRef: Identifiable {
 
 // MARK: - Small controls
 
+/// Settings this camera can't do, with the nearest option. Tap to dismiss.
 struct ProblemBanner: View {
     let problems: [String]
+    let onDismiss: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(problems, id: \.self) { p in
-                Label(p, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote.weight(.semibold))
+        Button(action: onDismiss) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(problems, id: \.self) { p in
+                        Label(p, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "xmark").font(.footnote.weight(.bold))
             }
+            .foregroundStyle(.black)
+            .padding(10)
+            .frame(maxWidth: 420, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.yellow.opacity(0.92)))
         }
-        .foregroundStyle(.black)
-        .padding(10)
-        .frame(maxWidth: 520, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.yellow))
+        .buttonStyle(.plain)
     }
 }
 
@@ -341,22 +543,55 @@ struct CircleButton: View {
     }
 }
 
+/// Record / stop. With hold-to-stop on, stopping needs a half-second press, so stray taps never stop a take.
 struct RecordButton: View {
     let isRecording: Bool
+    let holdToStop: Bool
+    let onHint: () -> Void
     let action: () -> Void
+    @State private var pressing = false
 
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle().strokeBorder(.white, lineWidth: 4).frame(width: 70, height: 70)
-                RoundedRectangle(cornerRadius: isRecording ? 6 : 28)
-                    .fill(.red)
-                    .frame(width: isRecording ? 28 : 56, height: isRecording ? 28 : 56)
-                    .animation(.easeInOut(duration: 0.2), value: isRecording)
+        ZStack {
+            Circle().strokeBorder(.white, lineWidth: 4).frame(width: 70, height: 70)
+            if pressing {
+                Circle().trim(from: 0, to: 1).stroke(.red, lineWidth: 4).frame(width: 70, height: 70)
             }
+            RoundedRectangle(cornerRadius: isRecording ? 6 : 28)
+                .fill(.red)
+                .frame(width: isRecording ? 28 : 56, height: isRecording ? 28 : 56)
+                .animation(.easeInOut(duration: 0.2), value: isRecording)
+        }
+        .frame(width: 72, height: 72)
+        .contentShape(Circle())
+        .onTapGesture {
+            if isRecording && holdToStop { onHint() } else { action() }
+        }
+        .onLongPressGesture(minimumDuration: 0.5, pressing: { p in
+            if isRecording && holdToStop { pressing = p }
+        }, perform: {
+            pressing = false
+            if isRecording && holdToStop { action() }
+        })
+        .accessibilityLabel(isRecording ? "Stop recording" : "Start recording")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// Marks a retake: logs the time and jumps the text back to the start of the line. Recording continues.
+struct RetakeButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: "arrow.uturn.backward.circle.fill").font(.system(size: 22, weight: .semibold))
+                Text("Retake").font(.system(size: 11, weight: .bold))
+            }
+            .foregroundStyle(.white)
+            .frame(width: 64, height: 56)
+            .background(RoundedRectangle(cornerRadius: 16).fill(.black.opacity(0.5)))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isRecording ? "Stop recording" : "Start recording")
     }
 }
 
