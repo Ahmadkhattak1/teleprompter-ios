@@ -27,7 +27,7 @@ struct SettingsView: View {
                 }
 
                 // MARK: Camera
-                Section("Camera") {
+                Section {
                     Picker("Camera", selection: $settings.active.camera.position) {
                         Text("Front").tag(CameraPosition.front)
                         Text("Back").tag(CameraPosition.back)
@@ -42,6 +42,8 @@ struct SettingsView: View {
                         Toggle("Mirror the preview", isOn: $settings.active.camera.mirrorPreview)
                     }
                     Toggle("Fill the screen with the picture", isOn: $settings.active.camera.previewFill)
+                } header: {
+                    Text("Camera")
                 } footer: {
                     Text("Recordings are never mirrored. Lenses never switch on their own and there is no digital zoom.")
                 }
