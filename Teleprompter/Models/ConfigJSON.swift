@@ -201,8 +201,13 @@ enum ConfigJSON {
                 r.errors.append("\"activePreset\" must be a preset name.")
                 return r
             }
-            if presets.contains(where: { $0.name == name }) { activeName = name }
-            else { r.errors.append("activePreset \"\(name)\" doesn't exist.") }
+            if !presets.contains(where: { $0.name == name }) {
+                // Forgiving: a missing preset is created (built-in defaults if it's a built-in name),
+                // and "settings" below fills it in.
+                let base = Preset.builtIn.first(where: { $0.name == name }) ?? Preset(name: name)
+                presets.append(base)
+            }
+            activeName = name
         }
 
         if let st = root["settings"] {
@@ -210,13 +215,29 @@ enum ConfigJSON {
                 r.errors.append("\"settings\" must be an object.")
                 return r
             }
-            if patch["name"] != nil { r.errors.append("\"settings\" can't rename a preset; use \"presets\".") }
             for k in unknownKeys(patch, template: template) where k != "name" { r.errors.append("settings: unknown key \"\(k)\".") }
+            // "settings" with a new "name" saves the result as a new preset (based on the active one).
+            if let newName = patch["name"] as? String, !newName.isEmpty, newName != activeName {
+                if !presets.contains(where: { $0.name == newName }) {
+                    var copy = presets.first(where: { $0.name == activeName }) ?? Preset(name: newName)
+                    copy.name = newName
+                    presets.append(copy)
+                }
+                activeName = newName
+            }
             if let j = presets.firstIndex(where: { $0.name == activeName }) {
                 do {
                     var p = try merged(base: presets[j], patch: patch)
                     p.name = presets[j].name
                     presets[j] = p
+                } catch {
+                    r.errors.append("settings: \(error.localizedDescription)")
+                }
+            } else {
+                do {
+                    let p = try merged(base: Preset(name: activeName), patch: patch)
+                    var q = p; q.name = activeName
+                    presets.append(q)
                 } catch {
                     r.errors.append("settings: \(error.localizedDescription)")
                 }

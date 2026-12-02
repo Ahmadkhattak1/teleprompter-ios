@@ -90,6 +90,7 @@ final class CameraController: NSObject {
     // Main thread
     @ObservationIgnored private(set) var sidecar: Sidecar?
     @ObservationIgnored private weak var previewLayer: AVCaptureVideoPreviewLayer?
+    @ObservationIgnored private var playbackObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     @ObservationIgnored private var rotationObservation: NSKeyValueObservation?
     @ObservationIgnored private var currentDevice: AVCaptureDevice?
@@ -117,6 +118,14 @@ final class CameraController: NSObject {
                 self.session.startRunning()
             }
         }
+        playbackObservers = [
+            NotificationCenter.default.addObserver(forName: .playbackWillStart, object: nil, queue: .main) { [weak self] _ in
+                self?.pauseForPlayback()
+            },
+            NotificationCenter.default.addObserver(forName: .playbackDidEnd, object: nil, queue: .main) { [weak self] _ in
+                self?.resumeAfterPlayback()
+            },
+        ]
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.refreshMics()
@@ -124,7 +133,33 @@ final class CameraController: NSObject {
     }
 
     func resume() {
+        guard !reviewing else { return }
         sessionQueue.async {
+            if self.started, !self.session.isRunning { self.session.startRunning() }
+        }
+    }
+
+    @ObservationIgnored private var reviewing = false
+
+    /// Playing a take: stop the camera (cooler, and frees the audio) and play through the main speaker.
+    func pauseForPlayback() {
+        guard !isRecording, !reviewing else { return }
+        reviewing = true
+        sessionQueue.async {
+            if self.session.isRunning { self.session.stopRunning() }
+            let s = AVAudioSession.sharedInstance()
+            try? s.setCategory(.playback, mode: .moviePlayback)
+            try? s.setActive(true)
+        }
+    }
+
+    /// Back to the camera after playback.
+    func resumeAfterPlayback() {
+        guard reviewing else { return }
+        reviewing = false
+        let audio = appliedPreset?.audio ?? AudioConfig()
+        sessionQueue.async {
+            self.configureAudioSession(audio)
             if self.started, !self.session.isRunning { self.session.startRunning() }
         }
     }
@@ -160,6 +195,19 @@ final class CameraController: NSObject {
         if old?.aids.zebras != p.aids.zebras { updateFrameDelivery() }
 
         if isRecording {
+            // Switching camera or lens mid-take: the file keeps going (a short gap is logged).
+            if old?.camera.position != p.camera.position || old?.camera.lens != p.camera.lens {
+                sidecar?.control("camera", ["position": p.camera.position.rawValue, "lens": p.camera.lens])
+                let angle = recordingAngle(for: p.format.orientation)
+                sessionQueue.async {
+                    self.configureSession(p)
+                    if let conn = self.videoOutput.connection(with: .video) {
+                        conn.isEnabled = true
+                        if conn.isVideoRotationAngleSupported(angle) { conn.videoRotationAngle = angle }
+                    }
+                }
+                return
+            }
             if imageChanged {
                 logImageControls(p, old: old)
                 sessionQueue.async {
@@ -661,16 +709,17 @@ final class CameraController: NSObject {
         return max(0, CMTimeGetSeconds(CMClockGetTime(clock)) - origin)
     }
 
-    /// Landscape: 0° or 180° (whichever way the phone is held), vertical: 90° or 270°.
+    /// Fixed, never guessed from the sensors: horizontal = camera on your left (top of the phone
+    /// to the left, charging port to the right) = 0°; vertical = phone upright = 90°.
     private func recordingAngle(for orientation: RecordOrientation) -> CGFloat {
-        let horizon = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 90
-        let isLandscapeAngle = horizon == 0 || horizon == 180
-        if orientation == .landscape { return isLandscapeAngle ? horizon : 0 }
-        return isLandscapeAngle ? 90 : horizon
+        orientation == .landscape ? 0 : 90
     }
 
+    /// The app's screen is always portrait, so the preview (and zebra frames) are always 90°.
+    static let previewAngle: CGFloat = 90
+
     private func resetDataRotation() {
-        guard let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelPreview else { return }
+        let angle = Self.previewAngle
         sessionQueue.async {
             if let conn = self.videoOutput.connection(with: .video), conn.isVideoRotationAngleSupported(angle) {
                 conn.videoRotationAngle = angle
@@ -694,7 +743,8 @@ final class CameraController: NSObject {
         rotationCoordinator = coordinator
         rotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview,
                                                   options: [.initial, .new]) { [weak self] c, _ in
-            let angle = c.videoRotationAngleForHorizonLevelPreview
+            _ = c
+            let angle = Self.previewAngle
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let conn = self.previewLayer?.connection, conn.isVideoRotationAngleSupported(angle) {
@@ -879,4 +929,10 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
                              time: recorder.videoTime(of: pts))
         DispatchQueue.main.async { self.droppedFrames += 1 }
     }
+}
+
+extension Notification.Name {
+    /// Posted by the take player so the camera pauses and audio goes to the speaker.
+    static let playbackWillStart = Notification.Name("AYK.playbackWillStart")
+    static let playbackDidEnd = Notification.Name("AYK.playbackDidEnd")
 }

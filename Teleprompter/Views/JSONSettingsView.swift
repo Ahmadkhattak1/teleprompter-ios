@@ -33,7 +33,7 @@ struct JSONSettingsView: View {
             } header: {
                 Text("Paste settings")
             } footer: {
-                Text("Schema \"\(ConfigJSON.schema)\". Use \"settings\" to change keys of the active preset, \"presets\" to create or replace presets (missing keys get defaults), \"activePreset\" to switch.")
+                Text("Schema \"\(ConfigJSON.schema)\". \"settings\" changes the active preset (add a \"name\" to save it as a new preset instead). \"presets\" creates or replaces presets; missing keys get defaults. \"activePreset\" switches, and creates the preset if it doesn't exist.")
             }
 
             Section {

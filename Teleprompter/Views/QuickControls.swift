@@ -8,6 +8,8 @@ struct QuickControls: View {
     @Environment(AppSettings.self) private var settings
     let camera: CameraController
     let vertical: Bool
+    /// While recording only focus stays, to keep the screen clear.
+    var recording: Bool = false
     @Binding var expanded: Control?
 
     /// Modes before "Lock all", restored when you tap it again.
@@ -21,6 +23,15 @@ struct QuickControls: View {
     var body: some View {
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         layout {
+            if recording {
+                chip(.focus, text: focusText, active: p.focus.mode != .auto)
+            } else {
+                fullSet
+            }
+        }
+    }
+
+    @ViewBuilder private var fullSet: some View {
             chip(.exposure, text: exposureText, active: p.exposure.mode != .auto)
             chip(.whiteBalance, text: wbText, active: p.whiteBalance.mode != .auto)
             chip(.focus, text: focusText, active: p.focus.mode != .auto)
@@ -58,7 +69,6 @@ struct QuickControls: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(p.ui.screenFlash ? "Turn screen flash off" : "Turn screen flash on")
             }
-        }
     }
 
     private func chip(_ c: Control, text: String, active: Bool) -> some View {

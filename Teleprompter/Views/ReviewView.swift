@@ -79,7 +79,16 @@ struct ReviewView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .task { await loadInfo() }
-        .onDisappear { player.pause() }
+        .onAppear {
+            NotificationCenter.default.post(name: .playbackWillStart, object: nil)
+            player.automaticallyWaitsToMinimizeStalling = false
+            // Give the audio a moment to switch to the speaker, then play.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { player.play() }
+        }
+        .onDisappear {
+            player.pause()
+            NotificationCenter.default.post(name: .playbackDidEnd, object: nil)
+        }
         .confirmationDialog("Discard this take?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Discard take", role: .destructive) {
                 player.pause()

@@ -402,11 +402,11 @@ struct RecorderView: View {
             }
             if layoutKey == .landscapeCameraRight {
                 inner { mainGroup }
-                if chromeVisible && showLenses { inner { lensGroup } }
-                QuickControls(camera: camera, vertical: side, expanded: $expandedControl)
+                if chromeVisible && showLenses && !camera.isRecording { inner { lensGroup } }
+                QuickControls(camera: camera, vertical: side, recording: camera.isRecording, expanded: $expandedControl)
             } else {
-                QuickControls(camera: camera, vertical: side, expanded: $expandedControl)
-                if chromeVisible && showLenses { inner { lensGroup } }
+                QuickControls(camera: camera, vertical: side, recording: camera.isRecording, expanded: $expandedControl)
+                if chromeVisible && showLenses && !camera.isRecording { inner { lensGroup } }
                 inner { mainGroup }
             }
         }
@@ -484,10 +484,18 @@ struct RecorderView: View {
     /// Symmetric row: two buttons, record, two buttons. While recording: Retake and Stop only.
     @ViewBuilder private var mainGroup: some View {
         if camera.isRecording {
-            RetakeButton { retake() }
+            // Only what you can use mid-take.
+            if chromeVisible {
+                CircleButton(system: "doc.text") { sheet = .scripts }
+                RetakeButton { retake() }
+            }
             RecordButton(isRecording: true, holdToStop: preset.ui.holdToStop,
                          onHint: { showToast("Hold to stop") }) { camera.stopRecording() }
-            Color.clear.frame(width: 56, height: 56)
+            if chromeVisible {
+                CircleButton(system: "arrow.triangle.2.circlepath.camera") {
+                    settings.active.camera.position = preset.camera.position == .front ? .back : .front
+                }
+            }
         } else {
             if chromeVisible {
                 CircleButton(system: "doc.text") { sheet = .scripts }
