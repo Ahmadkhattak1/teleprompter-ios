@@ -103,6 +103,12 @@ struct RecorderView: View {
             withAnimation(.easeInOut(duration: 0.3)) { layoutKey = l }
         }
         .onChange(of: screenFlashOn) { _, _ in updateBrightness() }
+        .onChange(of: camera.audioTick) { _, _ in
+            engine.updateVoice(db: Double(camera.audioAverageDB), config: preset.prompter)
+        }
+        .onChange(of: preset.prompter.voicePaced) { _, _ in
+            engine.updateVoice(db: Double(camera.audioAverageDB), config: preset.prompter)
+        }
         .onChange(of: settings.active) { _, newValue in camera.apply(newValue) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { camera.resume() }

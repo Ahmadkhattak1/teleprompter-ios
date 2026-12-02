@@ -50,6 +50,8 @@ final class PrompterContainerView: UIView, UITextViewDelegate {
     /// Exact scroll position, kept separately so very slow speeds aren't lost to pixel rounding.
     private var exactOffset: CGFloat = 0
     private var frameCounter = 0
+    /// Eases scrolling in and out when voice pacing starts or stops it.
+    private var voiceFactor: Double = 1
 
     /// Script lines and where each starts in the displayed text (UTF-16 offsets).
     private var lines: [String] = []
@@ -311,7 +313,8 @@ final class PrompterContainerView: UIView, UITextViewDelegate {
         }
         if abs(textView.contentOffset.y - exactOffset) > 2 { exactOffset = textView.contentOffset.y }
         let limit = maxOffset
-        var y = exactOffset + CGFloat(config.pointsPerSecond * dt)
+        voiceFactor += (engine.voiceTarget - voiceFactor) * min(1, dt / 0.25)
+        var y = exactOffset + CGFloat(config.pointsPerSecond * voiceFactor * dt)
         if y >= limit {
             y = limit
             engine.reachedEnd()

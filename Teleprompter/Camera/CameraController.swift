@@ -32,6 +32,10 @@ final class CameraController: NSObject {
     var finishedTake: URL?
 
     var audioPeakDB: Float = -160
+    /// Average mic level (dBFS) over the last moment; used for voice-paced scrolling.
+    var audioAverageDB: Float = -160
+    /// Counts mic readings (5 a second), so listeners update even when the level doesn't change.
+    var audioTick = 0
     var micName = ""
     var mics: [MicOption] = []
 
@@ -722,6 +726,8 @@ final class CameraController: NSObject {
         // Audio peak (dBFS), held briefly by the system.
         let levels = audioOutput.connections.first?.audioChannels.map(\.peakHoldLevel) ?? []
         audioPeakDB = levels.max() ?? -160
+        audioAverageDB = audioOutput.connections.first?.audioChannels.map(\.averagePowerLevel).max() ?? -160
+        audioTick &+= 1
 
         if let d = currentDevice {
             isoReading = d.iso

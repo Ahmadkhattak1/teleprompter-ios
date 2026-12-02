@@ -13,6 +13,26 @@ final class PrompterEngine {
     var backLineToken = 0
     var lineStartToken = 0
 
+    /// Voice-paced mode: true while you're talking (or within the hold time after).
+    var hearingVoice = false
+    /// 1 = scroll at full speed, 0 = hold still. Read by the text view each frame.
+    @ObservationIgnored var voiceTarget: Double = 1
+    @ObservationIgnored private var lastVoice: Date = .distantPast
+
+    /// Feed the mic level a few times a second. When voice pacing is off, scrolling runs freely.
+    func updateVoice(db: Double, config: PrompterConfig) {
+        guard config.voicePaced else {
+            voiceTarget = 1
+            if hearingVoice { hearingVoice = false }
+            return
+        }
+        let now = Date()
+        if db >= config.voiceThresholdDb { lastVoice = now }
+        let open = now.timeIntervalSince(lastVoice) < config.voiceHoldSec
+        voiceTarget = open ? 1 : 0
+        if hearingVoice != open { hearingVoice = open }
+    }
+
     /// Receives prompter events for the sidecar: (event, values).
     @ObservationIgnored var log: ((String, [String: Any]) -> Void)?
 

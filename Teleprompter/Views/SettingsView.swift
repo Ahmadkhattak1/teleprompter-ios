@@ -200,12 +200,24 @@ struct SettingsView: View {
                     if p.prompter.linkToRecord {
                         SliderRow(title: "Extra delay", value: $settings.active.prompter.startDelaySec, range: 0...10, step: 0.5, format: "%.1f s")
                     }
+                    Toggle("Scroll only while I speak", isOn: $settings.active.prompter.voicePaced)
+                    if p.prompter.voicePaced {
+                        SliderRow(title: "Voice level", value: $settings.active.prompter.voiceThresholdDb, range: -60...(-15), step: 1, format: "%.0f dB")
+                        HStack {
+                            Text("Mic now")
+                            Spacer()
+                            Text(String(format: "%.0f dB", camera.audioAverageDB))
+                                .monospacedDigit()
+                                .foregroundStyle(Double(camera.audioAverageDB) >= p.prompter.voiceThresholdDb ? .green : .secondary)
+                        }
+                        SliderRow(title: "Wait before stopping", value: $settings.active.prompter.voiceHoldSec, range: 0.3...2, step: 0.1, format: "%.1f s")
+                    }
                     Stepper("Countdown: \(p.prompter.countdownSec == 0 ? "off" : "\(p.prompter.countdownSec) s")",
                             value: $settings.active.prompter.countdownSec, in: 0...10)
                 } header: {
                     Text("Scrolling")
                 } footer: {
-                    Text("Tap the text to start or pause. Drag it any time, even while recording. When \"Start scrolling with recording\" is off, recording and scrolling are separate.")
+                    Text("Tap the text to start or pause. Drag it any time, even while recording. When \"Start scrolling with recording\" is off, recording and scrolling are separate. \"Scroll only while I speak\" listens to the mic level on the phone (any language): it moves while you talk and waits when you stop. Set Voice level just above \"Mic now\" when you're quiet.")
                 }
 
                 // MARK: Aids

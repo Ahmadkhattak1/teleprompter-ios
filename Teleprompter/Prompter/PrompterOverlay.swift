@@ -58,10 +58,17 @@ struct PrompterOverlay: View {
                 CircleButton(system: "arrow.uturn.backward") { settings.resetBox(for: layoutKey) }
             } else {
                 CircleButton(system: "minus") { changeSpeed(-0.1) }
-                Text(String(format: "%.1f×", settings.active.prompter.speed))
+                HStack(spacing: 4) {
+                    if settings.active.prompter.voicePaced {
+                        Image(systemName: engine.hearingVoice ? "waveform" : "mic")
+                            .font(.system(size: 13, weight: .bold))
+                    }
+                    Text(String(format: "%.1f×", settings.active.prompter.speed))
+                }
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(engine.isPlaying ? .yellow : .white)
+                    .foregroundStyle(engine.isPlaying && (!settings.active.prompter.voicePaced || engine.hearingVoice) ? .yellow : .white)
+                    .padding(.horizontal, 8)
                     .frame(minWidth: 52, minHeight: 44)
                     .background(Capsule().fill(.black.opacity(0.45)))
                 CircleButton(system: "plus") { changeSpeed(0.1) }

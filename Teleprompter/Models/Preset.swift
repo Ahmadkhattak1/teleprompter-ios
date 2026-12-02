@@ -191,6 +191,12 @@ struct PrompterConfig: Codable, Equatable {
     var linkToRecord: Bool = true
     var startDelaySec: Double = 0
     var keys: KeyMap = KeyMap()
+    /// Scroll only while you're speaking; pause when you go quiet. Works in any language, on device.
+    var voicePaced: Bool = false
+    /// Mic level (dBFS) that counts as speaking.
+    var voiceThresholdDb: Double = -40
+    /// How long a silence must last before scrolling stops (covers gaps between words).
+    var voiceHoldSec: Double = 0.8
 
     static let basePointsPerSecond = 30.0
     var pointsPerSecond: Double { speed * Self.basePointsPerSecond }
