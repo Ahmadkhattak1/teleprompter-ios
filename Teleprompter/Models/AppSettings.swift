@@ -14,10 +14,20 @@ final class AppSettings {
 
     private let storageKey = "settings.v2"
 
-    /// The active preset. Writing to it (e.g. `settings.active.format.fps = .fps60`) saves it.
+    /// Horizontal or vertical. Not part of any preset: it stays the same when you switch presets.
+    var orientation: RecordOrientation {
+        didSet { UserDefaults.standard.set(orientation.rawValue, forKey: "orientation") }
+    }
+
+    /// The active preset (with the current orientation). Writing to it saves it.
     var active: Preset {
-        get { presets.first { $0.name == activePresetName } ?? presets.first ?? Preset(name: "Default") }
+        get {
+            var p = presets.first { $0.name == activePresetName } ?? presets.first ?? Preset(name: "Default")
+            p.format.orientation = orientation
+            return p
+        }
         set {
+            if newValue.format.orientation != orientation { orientation = newValue.format.orientation }
             if let i = presets.firstIndex(where: { $0.name == activePresetName }) {
                 presets[i] = newValue
             } else {
@@ -72,6 +82,11 @@ final class AppSettings {
 
         presets = loadedPresets
         activePresetName = loadedActive
+        if let raw = UserDefaults.standard.string(forKey: "orientation"), let o = RecordOrientation(rawValue: raw) {
+            orientation = o
+        } else {
+            orientation = loadedPresets.first { $0.name == loadedActive }?.format.orientation ?? .landscape
+        }
         selectedScriptID = loadedScript
         takeCounters = loadedCounters
     }

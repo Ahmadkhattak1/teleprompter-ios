@@ -32,6 +32,19 @@ struct QuickControls: View {
     }
 
     @ViewBuilder private var fullSet: some View {
+            Button {
+                settings.orientation = settings.orientation == .landscape ? .vertical : .landscape
+            } label: {
+                Label(settings.orientation == .landscape ? "16:9" : "9:16",
+                      systemImage: settings.orientation == .landscape ? "rectangle" : "rectangle.portrait")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 36)
+                    .background(Capsule().fill(.black.opacity(0.5)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(settings.orientation == .landscape ? "Horizontal. Switch to vertical" : "Vertical. Switch to horizontal")
             chip(.exposure, text: exposureText, active: p.exposure.mode != .auto)
             chip(.whiteBalance, text: wbText, active: p.whiteBalance.mode != .auto)
             chip(.focus, text: focusText, active: p.focus.mode != .auto)

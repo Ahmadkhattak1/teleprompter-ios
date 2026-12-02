@@ -230,7 +230,7 @@ struct SettingsView: View {
             } header: {
                 Text("Video")
             } footer: {
-                Text("Horizontal means the camera is on your left and the charging port on your right. The text and buttons turn to match.")
+                Text("Horizontal means the camera is on your left and the charging port on your right. The text and buttons turn to match. Orientation isn't part of a preset; switch it here or with the 16:9 / 9:16 button on the camera screen.")
             }
 
             Section {
