@@ -40,7 +40,11 @@ struct RecorderView: View {
     }
     private var scriptText: String { script?.body ?? "Tap Scripts to add a script." }
 
-    var body: some View {
+    private func updateVoice() {
+        engine.updateVoice(db: Double(camera.audioAverageDB), config: preset.prompter)
+    }
+
+    private var mainContent: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -88,6 +92,10 @@ struct RecorderView: View {
                 .frame(width: 1, height: 1)
                 .opacity(0.01)
         }
+    }
+
+    private var lifecycleContent: some View {
+        mainContent
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
@@ -103,12 +111,12 @@ struct RecorderView: View {
             withAnimation(.easeInOut(duration: 0.3)) { layoutKey = l }
         }
         .onChange(of: screenFlashOn) { _, _ in updateBrightness() }
-        .onChange(of: camera.audioTick) { _, _ in
-            engine.updateVoice(db: Double(camera.audioAverageDB), config: preset.prompter)
-        }
-        .onChange(of: preset.prompter.voicePaced) { _, _ in
-            engine.updateVoice(db: Double(camera.audioAverageDB), config: preset.prompter)
-        }
+    }
+
+    var body: some View {
+        lifecycleContent
+        .onChange(of: camera.audioTick) { _, _ in updateVoice() }
+        .onChange(of: preset.prompter.voicePaced) { _, _ in updateVoice() }
         .onChange(of: settings.active) { _, newValue in camera.apply(newValue) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { camera.resume() }
