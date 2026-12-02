@@ -133,6 +133,7 @@ final class MovieRecorder {
             if fw != plan.width || fh != plan.height {
                 // Never end up with an empty take: after ~half a second, record what the camera sends.
                 mismatchedFrames += 1
+                if mismatchedFrames == 1 { NSLog("AYK rec: first frame %dx%d, planned %dx%d", fw, fh, plan.width, plan.height) }
                 guard mismatchedFrames >= 15 else { return }
                 let adopted = RecordingPlan(url: plan.url, width: fw, height: fh, fps: plan.fps, codec: plan.codec,
                                             mbps: plan.mbps, colour: plan.colour, audio: plan.audio)

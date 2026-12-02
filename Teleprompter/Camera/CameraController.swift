@@ -119,6 +119,10 @@ final class CameraController: NSObject {
             }
         }
         playbackObservers = [
+            NotificationCenter.default.addObserver(forName: AVCaptureSession.didStartRunningNotification, object: session, queue: .main) { [weak self] _ in
+                self?.applyPreviewAngle()
+                self?.updatePreviewMirroring()
+            },
             NotificationCenter.default.addObserver(forName: .playbackWillStart, object: nil, queue: .main) { [weak self] _ in
                 self?.pauseForPlayback()
             },
@@ -342,6 +346,7 @@ final class CameraController: NSObject {
                 : CGSize(width: Int(dims.h), height: Int(dims.w))
             self.currentDevice = device
             self.updateRotationCoordinator()
+            self.applyPreviewAngle()
             self.updatePreviewMirroring()
         }
     }
@@ -613,12 +618,20 @@ final class CameraController: NSObject {
             var actual = p.format
             actual.fps = FrameRate(rawValue: self.activeFormatFPS) ?? p.format.fps
             if self.activeDims.h < 2160 { actual.resolution = .hd1080 }
+            if let conn = self.videoOutput.connection(with: .video) {
+                NSLog("AYK rec: plan %dx%d angle %.0f supported %d applied %.0f enabled %d dims %dx%d",
+                      w, h, Double(angle), conn.isVideoRotationAngleSupported(angle) ? 1 : 0,
+                      Double(conn.videoRotationAngle), conn.isEnabled ? 1 : 0, Int(self.activeDims.w), Int(self.activeDims.h))
+            } else {
+                NSLog("AYK rec: no video data connection")
+            }
             let plan = RecordingPlan(url: url, width: w, height: h, fps: self.activeFormatFPS, codec: p.format.codec,
                                      mbps: actual.mbps, colour: self.hdrActive ? .hdr : .sdr, audio: p.audio)
             self.dataQueue.async {
                 do {
                     self.originPublished = false
                     self.recorder.onSizeAdopted = { [weak self] w, h in
+                        NSLog("AYK rec: adopted frame size %dx%d (planned %dx%d)", w, h, plan.width, plan.height)
                         self?.dataSidecar?.warning("frameSize", "camera sent \(w)x\(h) instead of \(plan.width)x\(plan.height); recorded as sent", time: 0)
                     }
                     self.recorder.onDroppedFrame = { [weak self] t, reason in
@@ -729,8 +742,18 @@ final class CameraController: NSObject {
 
     // MARK: - Preview hookup (main thread)
 
+    /// Sets the live picture to the app's fixed portrait angle. Called whenever the preview's
+    /// connection may have been (re)created: attach, camera switch, session start.
+    func applyPreviewAngle() {
+        let angle = Self.previewAngle
+        if let conn = previewLayer?.connection, conn.isVideoRotationAngleSupported(angle), conn.videoRotationAngle != angle {
+            conn.videoRotationAngle = angle
+        }
+    }
+
     func attachPreview(_ layer: AVCaptureVideoPreviewLayer) {
         previewLayer = layer
+        applyPreviewAngle()
         updateRotationCoordinator()
         updatePreviewMirroring()
     }
