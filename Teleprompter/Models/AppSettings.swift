@@ -50,6 +50,11 @@ final class AppSettings {
             loadedCounters = root["takeCounters"] as? [String: Int] ?? [:]
         }
         if loadedPresets.isEmpty { loadedPresets = Preset.builtIn }
+        // One-time: zebras became off by default.
+        if !UserDefaults.standard.bool(forKey: "migrated.zebrasOff") {
+            for i in loadedPresets.indices { loadedPresets[i].aids.zebras = false }
+            UserDefaults.standard.set(true, forKey: "migrated.zebrasOff")
+        }
         if !loadedPresets.contains(where: { $0.name == loadedActive }) { loadedActive = loadedPresets[0].name }
 
         presets = loadedPresets

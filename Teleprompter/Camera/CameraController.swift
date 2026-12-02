@@ -470,14 +470,20 @@ final class CameraController: NSObject {
         let devicePoint = layer.captureDevicePointConverted(fromLayerPoint: point)
         sessionQueue.async {
             guard let d = self.videoInput?.device, (try? d.lockForConfiguration()) != nil else { return }
-            if d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.continuousAutoFocus),
-               self.sessionPreset?.focus.mode == .auto {
+            // Like the Camera app: focus and expose where you tapped. Face tracking would
+            // override the tap, so it pauses until the focus / exposure mode is changed again.
+            if d.isFocusPointOfInterestSupported, self.sessionPreset?.focus.mode != .manual {
+                d.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
+                d.isFaceDrivenAutoFocusEnabled = false
                 d.focusPointOfInterest = devicePoint
-                d.focusMode = .continuousAutoFocus
+                if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+                else if d.isFocusModeSupported(.autoFocus) { d.focusMode = .autoFocus }
             }
-            if d.isExposurePointOfInterestSupported, self.sessionPreset?.exposure.mode == .auto {
+            if d.isExposurePointOfInterestSupported, self.sessionPreset?.exposure.mode != .manual {
+                d.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
+                d.isFaceDrivenAutoExposureEnabled = false
                 d.exposurePointOfInterest = devicePoint
-                d.exposureMode = .continuousAutoExposure
+                if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
             }
             d.unlockForConfiguration()
         }
@@ -752,7 +758,7 @@ final class CameraController: NSObject {
         let height = CVPixelBufferGetHeightOfPlane(pb, 0)
         let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
         let tenBit = CVPixelBufferGetPixelFormatType(pb) == CameraCapabilities.tenBit
-        let step = 6
+        let step = 8
         let mw = width / step, mh = height / step
         guard mw > 0, mh > 0 else { return }
         // Video-range luma: 16…235 (8-bit) or 64…940 (10-bit).
@@ -811,7 +817,7 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapt
             }
             if zebraOn {
                 zebraCounter += 1
-                if zebraCounter % 4 == 0 { makeZebra(from: sampleBuffer) }
+                if zebraCounter % 2 == 0 { makeZebra(from: sampleBuffer) }
             }
         } else if output === audioOutput {
             lastAudioFormat = CMSampleBufferGetFormatDescription(sampleBuffer)

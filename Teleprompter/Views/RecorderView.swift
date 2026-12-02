@@ -300,17 +300,17 @@ struct RecorderView: View {
             expandedControl = nil
             return
         }
-        let edge: CGFloat = 70
+        let edge: CGFloat = 36
         let nearEdge = loc.x < edge || loc.y < edge || loc.x > size.width - edge || loc.y > size.height - edge
-        if nearEdge || !chromeVisible {
+        if nearEdge {
             withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
             return
         }
         camera.focus(atLayerPoint: loc)
         focusPoint = loc
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1))
-            if focusPoint == loc { focusPoint = nil }
+            try? await Task.sleep(for: .seconds(1.2))
+            if focusPoint == loc { withAnimation { focusPoint = nil } }
         }
     }
 

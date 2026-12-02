@@ -198,7 +198,8 @@ struct PrompterConfig: Codable, Equatable {
 
 enum GuideMode: String, Codable, CaseIterable { case off, centre, thirds, both }
 struct AidsConfig: Codable, Equatable {
-    var zebras: Bool = true
+    /// Off by default (Ahmad found them distracting on fast moves); one tap on the ZEB chip.
+    var zebras: Bool = false
     var zebraThreshold: Double = 95
     var guide: GuideMode = .centre
     var ghostOpacity: Double = 0
