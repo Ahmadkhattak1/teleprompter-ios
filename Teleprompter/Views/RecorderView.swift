@@ -38,6 +38,14 @@ struct RecorderView: View {
     private var fixedLayout: LayoutKey {
         preset.format.orientation == .landscape ? .landscapeCameraLeft : .portrait
     }
+    /// Mirror the front preview like a mirror *as you hold the phone*: across the screen's
+    /// long axis in portrait, across the short axis in horizontal. Done here, not by the camera,
+    /// because the camera only knows the app's portrait screen.
+    private var previewFlip: CGSize {
+        guard preset.camera.mirrorPreview && preset.camera.position == .front else { return CGSize(width: 1, height: 1) }
+        return layoutKey.isLandscape ? CGSize(width: 1, height: -1) : CGSize(width: -1, height: 1)
+    }
+
     private var screenFlashOn: Bool {
         preset.ui.screenFlash && preset.camera.position == .front && camera.access == .granted
     }
@@ -59,6 +67,8 @@ struct RecorderView: View {
                 let content = turned ? CGSize(width: screen.height, height: screen.width) : screen
                 ZStack {
                     CameraPreview(camera: camera, fill: preset.camera.previewFill)
+                        .scaleEffect(x: previewFlip.width, y: previewFlip.height)
+                    Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture(coordinateSpace: .local) { loc in
                             handlePreviewTap(loc, size: screen)
@@ -74,7 +84,7 @@ struct RecorderView: View {
                         }
 
                     AidsOverlay(camera: camera, aids: preset.aids, fill: preset.camera.previewFill,
-                                landscapeUI: false)
+                                landscapeUI: false, flip: previewFlip)
 
                     if screenFlashOn {
                         Color.white
@@ -311,7 +321,10 @@ struct RecorderView: View {
             withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
             return
         }
-        camera.focus(atLayerPoint: loc)
+        // The picture may be flipped on screen (mirror); focus needs the camera layer's own point.
+        let layerPoint = CGPoint(x: previewFlip.width < 0 ? size.width - loc.x : loc.x,
+                                 y: previewFlip.height < 0 ? size.height - loc.y : loc.y)
+        camera.focus(atLayerPoint: layerPoint)
         focusPoint = loc
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.2))

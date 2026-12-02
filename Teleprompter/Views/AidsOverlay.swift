@@ -6,6 +6,8 @@ struct AidsOverlay: View {
     let aids: AidsConfig
     let fill: Bool
     let landscapeUI: Bool
+    /// The same flip as the camera picture (mirror), so zebras line up.
+    var flip: CGSize = CGSize(width: 1, height: 1)
 
     var body: some View {
         GeometryReader { geo in
@@ -23,7 +25,7 @@ struct AidsOverlay: View {
                                        height: sideways ? rect.width : rect.height)
                                 .rotationEffect(.degrees(camera.zebraTurn))
                                 .frame(width: rect.width, height: rect.height)
-                                .scaleEffect(x: camera.previewIsMirrored ? -1 : 1, y: 1)
+                                .scaleEffect(x: flip.width, y: flip.height)
                         }
                         .offset(x: rect.minX, y: rect.minY)
                 }

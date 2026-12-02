@@ -836,7 +836,9 @@ final class CameraController: NSObject {
         let front = position == .front
         guard let conn = previewLayer?.connection, conn.isVideoMirroringSupported else { return }
         conn.automaticallyAdjustsVideoMirroring = false
-        conn.isVideoMirrored = front && mirror
+        // Mirroring is drawn by the screen (RecorderView.previewFlip) so it follows how the phone is held.
+        _ = front; _ = mirror
+        conn.isVideoMirrored = false
     }
 
     var previewIsMirrored: Bool { position == .front && (appliedPreset?.camera.mirrorPreview ?? true) }
