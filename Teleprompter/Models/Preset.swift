@@ -19,9 +19,22 @@ struct CameraConfig: Codable, Equatable {
 enum RecordOrientation: String, Codable, CaseIterable { case landscape, vertical }
 enum Resolution: String, Codable, CaseIterable {
     case uhd4k = "4k", hd1080 = "1080p"
-    var height: Int32 { self == .uhd4k ? 2160 : 1080 }
-    var width: Int32 { self == .uhd4k ? 3840 : 1920 }
-    var label: String { self == .uhd4k ? "4K" : "1080p" }
+    /// Optional 4:3 mode that uses more of the sensor (more picture above and below in horizontal,
+    /// more at the sides in vertical). Off unless chosen.
+    case full43 = "4k43"
+    var height: Int32 {
+        switch self { case .uhd4k: return 2160; case .hd1080: return 1080; case .full43: return 3024 }
+    }
+    var width: Int32 {
+        switch self { case .uhd4k: return 3840; case .hd1080: return 1920; case .full43: return 4032 }
+    }
+    var label: String {
+        switch self { case .uhd4k: return "4K"; case .hd1080: return "1080p"; case .full43: return "4K 4:3 (more of the sensor)" }
+    }
+    var shortLabel: String {
+        switch self { case .uhd4k: return "4K"; case .hd1080: return "1080p"; case .full43: return "4K 4:3" }
+    }
+    var is43: Bool { self == .full43 }
 }
 enum FrameRate: Int, Codable, CaseIterable { case fps24 = 24, fps25 = 25, fps30 = 30, fps60 = 60 }
 enum Codec: String, Codable, CaseIterable {
@@ -67,7 +80,12 @@ enum Bitrate: Codable, Equatable, Hashable {
         case .high: base = 50
         case .max: base = 100
         }
-        let pixels = f.resolution == .uhd4k ? 1.0 : 0.3
+        let pixels: Double
+        switch f.resolution {
+        case .uhd4k: pixels = 1.0
+        case .hd1080: pixels = 0.3
+        case .full43: pixels = 1.47
+        }
         let fps = Double(f.fps.rawValue) / 30
         let codec = f.codec == .h264 ? 1.6 : 1.0
         return (base * pixels * fps * codec).rounded()

@@ -44,7 +44,10 @@ struct AidsOverlay: View {
 
     /// Where the camera picture sits on screen (fit or fill).
     private func videoRect(in size: CGSize) -> CGRect {
-        let aspect: CGFloat = landscapeUI ? 16.0 / 9.0 : 9.0 / 16.0
+        // The picture on the (portrait) screen: short side / long side of the camera frame.
+        let f = camera.frameSize
+        let ratio: CGFloat = f.width > 0 && f.height > 0 ? min(f.width, f.height) / max(f.width, f.height) : 9.0 / 16.0
+        let aspect: CGFloat = landscapeUI ? 1 / ratio : ratio
         let screenAspect = size.width / max(size.height, 1)
         var w: CGFloat, h: CGFloat
         if (screenAspect > aspect) != fill {

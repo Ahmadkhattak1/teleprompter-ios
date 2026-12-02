@@ -313,8 +313,9 @@ final class CameraController: NSObject {
             actual.resolution = n.0
             actual.fps = n.1
             actual.colour = hdr ? .hdr : .sdr
-            let orient = p.format.orientation == .landscape ? "16:9" : "9:16"
-            summary = "\(n.0.label) · \(fps)p · \(orient) · \(hdr ? "HDR" : "SDR") · \(Int(actual.mbps)) Mbps"
+            let orient = n.0.is43 ? (p.format.orientation == .landscape ? "4:3" : "3:4")
+                                  : (p.format.orientation == .landscape ? "16:9" : "9:16")
+            summary = "\(n.0.shortLabel) · \(fps)p · \(orient) · \(hdr ? "HDR" : "SDR") · \(Int(actual.mbps)) Mbps"
         }
 
         if let conn = videoOutput.connection(with: .video) {
