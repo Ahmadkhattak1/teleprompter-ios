@@ -63,6 +63,11 @@ final class AppSettings {
             }
             UserDefaults.standard.set(true, forKey: "migrated.tapStopNoCountdown")
         }
+        // One-time: the preview shows exactly the recorded frame (fit) by default.
+        if !UserDefaults.standard.bool(forKey: "migrated.previewFit") {
+            for i in loadedPresets.indices { loadedPresets[i].camera.previewFill = false }
+            UserDefaults.standard.set(true, forKey: "migrated.previewFit")
+        }
         if !loadedPresets.contains(where: { $0.name == loadedActive }) { loadedActive = loadedPresets[0].name }
 
         presets = loadedPresets

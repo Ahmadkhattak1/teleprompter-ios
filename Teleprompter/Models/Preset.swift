@@ -13,7 +13,7 @@ struct CameraConfig: Codable, Equatable {
     var lens: String = "1x"
     var mirrorPreview: Bool = true
     /// Fill the screen with the camera picture (no black bars), so the text can show right up to the edge.
-    var previewFill: Bool = true
+    var previewFill: Bool = false
 }
 
 enum RecordOrientation: String, Codable, CaseIterable { case landscape, vertical }
