@@ -766,7 +766,13 @@ final class CameraController: NSObject {
         NSLog("AYK aspect: device %@ active %dx%d current %@ dynamicDims %dx%d centerStage %d",
               device.localizedName, ad.width, ad.height, device.dynamicAspectRatio?.rawValue ?? "nil",
               device.dynamicDimensions.width, device.dynamicDimensions.height, active.isCenterStageSupported ? 1 : 0)
+        var seen = Set<String>()
         for f in device.formats {
+            let d0 = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            let fps0 = f.videoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0
+            let line = String(format: "%dx%d %.0ffps fov %.1f centerStage %d binned %d", d0.width, d0.height, fps0,
+                              f.videoFieldOfView, f.isCenterStageSupported ? 1 : 0, f.isVideoBinned ? 1 : 0)
+            if seen.insert(line).inserted { NSLog("AYK fmt: %@", line) }
             let ratios = f.supportedDynamicAspectRatios
             guard !ratios.isEmpty else { continue }
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
