@@ -404,7 +404,7 @@ struct RecorderView: View {
 
     private var controlsPanel: some View {
         let side = layoutKey.isLandscape
-        let outer = side ? AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        let outer = side ? AnyLayout(HStackLayout(alignment: .center, spacing: 16))
                          : AnyLayout(VStackLayout(alignment: .center, spacing: 10))
         let inner = side ? AnyLayout(VStackLayout(alignment: .center, spacing: 12))
                          : AnyLayout(HStackLayout(alignment: .center, spacing: 14))

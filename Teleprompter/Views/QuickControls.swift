@@ -16,6 +16,8 @@ struct QuickControls: View {
     @State private var beforeLock: (ExposureMode, WhiteBalanceMode, FocusMode)?
 
     private var p: Preset { settings.active }
+    /// Every control in the side column (horizontal mode) gets the same width, so they line up.
+    static let columnWidth: CGFloat = 92
     private var allLocked: Bool {
         p.exposure.mode == .lock && p.whiteBalance.mode == .lock && p.focus.mode == .lock
     }
@@ -39,7 +41,9 @@ struct QuickControls: View {
                       systemImage: settings.orientation == .landscape ? "rectangle" : "rectangle.portrait")
                     .font(.system(size: 12, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
+                    .frame(width: vertical ? Self.columnWidth : nil)
                     .frame(minWidth: 44, minHeight: 36)
                     .background(Capsule().fill(.black.opacity(0.5)))
             }
@@ -52,7 +56,7 @@ struct QuickControls: View {
                 Image(systemName: allLocked ? "lock.fill" : "lock.open")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(allLocked ? .yellow : .white)
-                    .frame(width: 44, height: 36)
+                    .frame(width: vertical ? Self.columnWidth : 44, height: 36)
                     .background(Capsule().fill(.black.opacity(0.5)))
             }
             .buttonStyle(.plain)
@@ -64,7 +68,7 @@ struct QuickControls: View {
                     .font(.system(size: 12, weight: .heavy, design: .rounded))
                     .foregroundStyle(p.aids.zebras ? .yellow : .white.opacity(0.7))
                     .strikethrough(!p.aids.zebras)
-                    .frame(width: 48, height: 36)
+                    .frame(width: vertical ? Self.columnWidth : 48, height: 36)
                     .background(Capsule().fill(.black.opacity(0.5)))
             }
             .buttonStyle(.plain)
@@ -76,7 +80,7 @@ struct QuickControls: View {
                     Image(systemName: p.ui.screenFlash ? "bolt.fill" : "bolt.slash")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(p.ui.screenFlash ? .yellow : .white.opacity(0.8))
-                        .frame(width: 44, height: 36)
+                        .frame(width: vertical ? Self.columnWidth : 44, height: 36)
                         .background(Capsule().fill(.black.opacity(0.5)))
                 }
                 .buttonStyle(.plain)
@@ -92,8 +96,10 @@ struct QuickControls: View {
                 .font(.system(size: 12, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .foregroundStyle(active ? .yellow : .white)
                 .padding(.horizontal, 10)
+                .frame(width: vertical ? Self.columnWidth : nil)
                 .frame(minWidth: 44, minHeight: 36)
                 .background(Capsule().fill(expanded == c ? Color.white.opacity(0.25) : Color.black.opacity(0.5)))
         }
