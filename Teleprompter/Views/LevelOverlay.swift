@@ -22,8 +22,8 @@ final class LevelMeter {
             let down: Double
             switch self.layout {
             case .portrait: down = -90
-            case .landscapeCameraLeft: down = 180
-            case .landscapeCameraRight: down = 0
+            case .landscapeCameraLeft: down = 0      // top of phone to the left: right edge is down
+            case .landscapeCameraRight: down = 180
             }
             var r = angle - down
             while r > 180 { r -= 360 }

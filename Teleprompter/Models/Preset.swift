@@ -214,6 +214,10 @@ struct UIConfig: Codable, Equatable {
     var autoReview: Bool = true
     /// Volume buttons / Camera Control start and stop recording.
     var hardwareButtons: Bool = true
+    /// Front camera only: the screen turns bright and partly white to light your face.
+    var screenFlash: Bool = false
+    /// How white the screen goes (0.3 = light tint, 0.9 = almost solid white).
+    var screenFlashStrength: Double = 0.6
 }
 
 enum SaveLocation: String, Codable, CaseIterable { case photos, files }

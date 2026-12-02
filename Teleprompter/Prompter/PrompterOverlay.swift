@@ -49,6 +49,8 @@ struct PrompterOverlay: View {
     // MARK: Bar under the box
 
     static let barHeight: CGFloat = 52
+    /// The (possibly rotated) screen the box lives in; drags are measured in it so they follow your finger.
+    static let space = "prompterSpace"
 
     private var controlBar: some View {
         HStack(spacing: 12) {
@@ -98,7 +100,7 @@ struct PrompterOverlay: View {
     }
 
     private var moveGesture: some Gesture {
-        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(PrompterOverlay.space))
             .onChanged { value in
                 let start = dragStartFrame ?? frame
                 if dragStartFrame == nil { dragStartFrame = start }
@@ -108,7 +110,7 @@ struct PrompterOverlay: View {
     }
 
     private var resizeGesture: some Gesture {
-        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(PrompterOverlay.space))
             .onChanged { value in
                 let start = dragStartFrame ?? frame
                 if dragStartFrame == nil { dragStartFrame = start }

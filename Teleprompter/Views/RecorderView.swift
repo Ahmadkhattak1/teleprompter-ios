@@ -10,6 +10,7 @@ struct RecorderView: View {
     @State private var camera = CameraController()
     @State private var engine = PrompterEngine()
     @State private var layoutKey: LayoutKey = .portrait
+    @State private var orientation = OrientationTracker()
     @State private var editingLayout = false
     @State private var chromeVisible = true
     @State private var sheet: SheetKind?
@@ -34,19 +35,26 @@ struct RecorderView: View {
 
     private var preset: Preset { settings.active }
     private var script: Script? { scripts.script(id: settings.selectedScriptID) }
+    private var screenFlashOn: Bool {
+        preset.ui.screenFlash && preset.camera.position == .front && camera.access == .granted
+    }
     private var scriptText: String { script?.body ?? "Tap Scripts to add a script." }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Camera + text use the whole screen, including behind the Dynamic Island.
+            // The app itself stays portrait. The camera picture never turns (it moves with the phone),
+            // and everything on top of it turns upright to match how the phone is held, like the Camera app.
             GeometryReader { geo in
+                let screen = geo.size
+                let turned = layoutKey.isLandscape
+                let content = turned ? CGSize(width: screen.height, height: screen.width) : screen
                 ZStack {
                     CameraPreview(camera: camera, fill: preset.camera.previewFill)
                         .contentShape(Rectangle())
                         .onTapGesture(coordinateSpace: .local) { loc in
-                            handlePreviewTap(loc, size: geo.size)
+                            handlePreviewTap(loc, size: screen)
                         }
                         .overlay {
                             if let pt = focusPoint {
@@ -59,61 +67,26 @@ struct RecorderView: View {
                         }
 
                     AidsOverlay(camera: camera, aids: preset.aids, fill: preset.camera.previewFill,
-                                landscapeUI: layoutKey.isLandscape)
+                                landscapeUI: false)
 
-                    if preset.aids.level {
-                        LevelOverlay(layout: layoutKey)
+                    if screenFlashOn {
+                        Color.white
+                            .opacity(preset.ui.screenFlashStrength)
+                            .allowsHitTesting(false)
                     }
 
-                    PrompterOverlay(screen: geo.size, layoutKey: layoutKey, engine: engine,
-                                    text: scriptText, editing: $editingLayout, showBar: true)
+                    overlayContent(size: content)
+                        .frame(width: content.width, height: content.height)
+                        .coordinateSpace(name: PrompterOverlay.space)
+                        .rotationEffect(.degrees(layoutKey.contentRotation))
+                        .frame(width: screen.width, height: screen.height)
                 }
-                .onAppear { layoutKey = LayoutKey.current(for: geo.size) }
-                .onChange(of: geo.size) { _, size in layoutKey = LayoutKey.current(for: size) }
             }
             .ignoresSafeArea()
 
             KeyCatcher(enabled: sheet == nil && review == nil) { handleKey($0) }
                 .frame(width: 1, height: 1)
                 .opacity(0.01)
-
-            if camera.access == .denied {
-                permissionMessage
-            }
-
-            if let n = countdown {
-                Text("\(n)")
-                    .font(.system(size: 120, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .shadow(radius: 10)
-                    .transition(.scale.combined(with: .opacity))
-                    .id(n)
-                    .allowsHitTesting(false)
-            }
-
-            if let toast {
-                Text(toast)
-                    .font(.headline)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(Capsule().fill(.black.opacity(0.75)))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                    .allowsHitTesting(false)
-            }
-
-            if !camera.problems.isEmpty && !camera.isRecording && dismissedProblems != camera.problems {
-                ProblemBanner(problems: camera.problems) { dismissedProblems = camera.problems }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                    .padding(.horizontal, 24)
-            }
-
-            if layoutKey.isLandscape, let c = expandedControl {
-                QuickControlEditor(camera: camera, control: c) { expandedControl = nil }
-                    .padding(.horizontal, 90)
-            }
-
-            controlsPanel
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: panelAlignment)
-                .padding(layoutKey.isLandscape ? 8 : 12)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -121,21 +94,29 @@ struct RecorderView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             camera.start(with: settings.active)
             refreshTakeCount()
+            orientation.start()
+            layoutKey = orientation.layout
+            updateBrightness()
         }
+        .onDisappear { orientation.stop() }
+        .onChange(of: orientation.layout) { _, l in
+            withAnimation(.easeInOut(duration: 0.3)) { layoutKey = l }
+        }
+        .onChange(of: screenFlashOn) { _, _ in updateBrightness() }
         .onChange(of: settings.active) { _, newValue in camera.apply(newValue) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { camera.resume() }
         }
         .onChange(of: camera.isRecording) { _, recording in
             if recording {
-                setBrightness(full: preset.ui.maxBrightness)
+                updateBrightness()
                 scheduleAutoHide()
             } else {
                 scrollStartTask?.cancel()
                 hideTask?.cancel()
                 engine.log = nil
                 if preset.prompter.linkToRecord { engine.pause() }
-                setBrightness(full: false)
+                updateBrightness()
                 withAnimation { chromeVisible = true }
             }
         }
@@ -266,6 +247,11 @@ struct RecorderView: View {
         }
     }
 
+    /// Full brightness while recording (if set) and whenever the front screen flash is on.
+    private func updateBrightness() {
+        setBrightness(full: screenFlashOn || (camera.isRecording && preset.ui.maxBrightness))
+    }
+
     private func setBrightness(full: Bool) {
         guard let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen else { return }
         if full {
@@ -320,6 +306,61 @@ struct RecorderView: View {
 
     private func refreshTakeCount() {
         takeCount = TakeStore.pending().count
+    }
+
+    // MARK: - Everything drawn over the camera (turns with the phone)
+
+    @ViewBuilder
+    private func overlayContent(size: CGSize) -> some View {
+        ZStack {
+            if preset.aids.level {
+                LevelOverlay(layout: layoutKey)
+            }
+
+            PrompterOverlay(screen: size, layoutKey: layoutKey, engine: engine,
+                            text: scriptText, editing: $editingLayout, showBar: true)
+
+            if camera.access == .denied {
+                permissionMessage
+            }
+
+            if let n = countdown {
+                Text("\(n)")
+                    .font(.system(size: 120, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .shadow(radius: 10)
+                    .transition(.scale.combined(with: .opacity))
+                    .id(n)
+                    .allowsHitTesting(false)
+            }
+
+            if let toast {
+                Text(toast)
+                    .font(.headline)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Capsule().fill(.black.opacity(0.75)))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .allowsHitTesting(false)
+            }
+
+            if !camera.problems.isEmpty && !camera.isRecording && dismissedProblems != camera.problems {
+                ProblemBanner(problems: camera.problems) { dismissedProblems = camera.problems }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .padding(.horizontal, 24)
+            }
+
+            if layoutKey.isLandscape, let c = expandedControl {
+                QuickControlEditor(camera: camera, control: c) { expandedControl = nil }
+                    .padding(.horizontal, 90)
+            }
+
+            controlsPanel
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: panelAlignment)
+                .padding(layoutKey.isLandscape
+                         ? EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+                         : EdgeInsets(top: 50, leading: 12, bottom: 30, trailing: 12))
+        }
+        .frame(width: size.width, height: size.height)
     }
 
     // MARK: - Layout of the controls

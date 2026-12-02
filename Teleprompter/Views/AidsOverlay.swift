@@ -15,9 +15,14 @@ struct AidsOverlay: View {
                     ZebraStripes()
                         .frame(width: rect.width, height: rect.height)
                         .mask {
+                            let sideways = abs(abs(camera.zebraTurn) - 90) < 1
                             Image(decorative: img, scale: 1)
                                 .interpolation(.medium)
                                 .resizable()
+                                .frame(width: sideways ? rect.height : rect.width,
+                                       height: sideways ? rect.width : rect.height)
+                                .rotationEffect(.degrees(camera.zebraTurn))
+                                .frame(width: rect.width, height: rect.height)
                                 .scaleEffect(x: camera.previewIsMirrored ? -1 : 1, y: 1)
                         }
                         .offset(x: rect.minX, y: rect.minY)

@@ -228,6 +228,10 @@ struct SettingsView: View {
                     Toggle("Hold to stop (½ second)", isOn: $settings.active.ui.holdToStop)
                     SliderRow(title: "Hide controls after", value: $settings.active.ui.autoHideSec, range: 0...10, step: 1, format: "%.0f s")
                     Toggle("Full brightness while recording", isOn: $settings.active.ui.maxBrightness)
+                    Toggle("Front screen flash", isOn: $settings.active.ui.screenFlash)
+                    if settings.active.ui.screenFlash {
+                        SliderRow(title: "Flash strength", value: $settings.active.ui.screenFlashStrength, range: 0.3...0.9, step: 0.05, format: "%.0f%%", scale: 100)
+                    }
                     Toggle("Volume buttons start / stop", isOn: $settings.active.ui.hardwareButtons)
                     Toggle("Review each take", isOn: $settings.active.ui.autoReview)
                 }

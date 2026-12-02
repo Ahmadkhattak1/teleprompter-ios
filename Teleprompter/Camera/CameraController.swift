@@ -46,6 +46,9 @@ final class CameraController: NSObject {
     var droppedFrames = 0
     var storageMinutesLeft: Int = 0
     var zebraImage: CGImage?
+    /// Extra clockwise turn (degrees) to line the zebra mask up with the preview
+    /// (the frames turn to the recording angle while recording, the preview doesn't).
+    var zebraTurn: Double = 0
     var hdrActive = false
     /// Size of the frames the recording will have, e.g. 3840×2160.
     var frameSize = CGSize(width: 3840, height: 2160)
@@ -822,7 +825,15 @@ final class CameraController: NSObject {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
             return ctx.makeImage()
         }
-        DispatchQueue.main.async { self.zebraImage = image }
+        let dataAngle = Double(videoOutput.connection(with: .video)?.videoRotationAngle ?? 0)
+        DispatchQueue.main.async {
+            let previewAngle = Double(self.previewLayer?.connection?.videoRotationAngle ?? CGFloat(dataAngle))
+            var turn = previewAngle - dataAngle
+            while turn > 180 { turn -= 360 }
+            while turn <= -180 { turn += 360 }
+            if self.zebraTurn != turn { self.zebraTurn = turn }
+            self.zebraImage = image
+        }
     }
 }
 

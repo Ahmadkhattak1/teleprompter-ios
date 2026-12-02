@@ -45,17 +45,19 @@ struct QuickControls: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(p.aids.zebras ? "Turn zebras off" : "Turn zebras on")
-            Button {
-                settings.active.aids.level.toggle()
-            } label: {
-                Image(systemName: "level")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(p.aids.level ? .yellow : .white.opacity(0.8))
-                    .frame(width: 44, height: 36)
-                    .background(Capsule().fill(.black.opacity(0.5)))
+            if p.camera.position == .front {
+                Button {
+                    settings.active.ui.screenFlash.toggle()
+                } label: {
+                    Image(systemName: p.ui.screenFlash ? "bolt.fill" : "bolt.slash")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(p.ui.screenFlash ? .yellow : .white.opacity(0.8))
+                        .frame(width: 44, height: 36)
+                        .background(Capsule().fill(.black.opacity(0.5)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(p.ui.screenFlash ? "Turn screen flash off" : "Turn screen flash on")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(p.aids.level ? "Hide level" : "Show level")
         }
     }
 
