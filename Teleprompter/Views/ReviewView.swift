@@ -3,6 +3,7 @@ import AVKit
 
 /// Watch a take, then save it to Photos, discard it, or keep it for later.
 struct ReviewView: View {
+    @Environment(AppSettings.self) private var settings
     let url: URL
     let onFinish: () -> Void
 
@@ -24,9 +25,16 @@ struct ReviewView: View {
                 .background(.black)
 
             VStack(spacing: 12) {
-                Text(info)
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text(info)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ShareLink(items: shareItems) {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                    }
+                    .font(.footnote.weight(.semibold))
+                }
 
                 HStack(spacing: 12) {
                     Button(role: .destructive) {
@@ -54,7 +62,7 @@ struct ReviewView: View {
                             if saving {
                                 ProgressView()
                             } else {
-                                Label("Save", systemImage: "square.and.arrow.down")
+                                Label(isKept ? "Done" : "Keep", systemImage: "checkmark")
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -76,7 +84,7 @@ struct ReviewView: View {
             Button("Discard take", role: .destructive) {
                 player.pause()
                 player.replaceCurrentItem(with: nil)
-                TakeStore.delete(url)
+                TakeStore.discard(url)
                 onFinish()
             }
         } message: {
@@ -88,13 +96,24 @@ struct ReviewView: View {
         } message: { Text(errorText ?? "") }
     }
 
+    /// Already in Recordings (opened from the kept list).
+    private var isKept: Bool {
+        url.deletingLastPathComponent().standardizedFileURL == TakeStore.keptDir.standardizedFileURL
+    }
+
+    /// Video and its sidecar together.
+    private var shareItems: [URL] {
+        let side = TakeStore.sidecar(for: url)
+        return FileManager.default.fileExists(atPath: side.path) ? [url, side] : [url]
+    }
+
     private func save() {
         saving = true
         player.pause()
         player.replaceCurrentItem(with: nil)
         Task {
             do {
-                try await TakeStore.saveToPhotos(url)
+                try await TakeStore.keep(url, location: isKept ? .files : settings.active.files.saveLocation)
                 saving = false
                 onFinish()
             } catch {
@@ -126,34 +145,30 @@ struct ReviewView: View {
     }
 }
 
-/// Takes you haven't saved or discarded yet.
+/// Takes waiting for review, and takes you kept in the Files app.
 struct TakesView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var takes: [URL] = []
+    @State private var pending: [URL] = []
+    @State private var kept: [URL] = []
     @State private var selected: TakeRef?
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(takes, id: \.self) { url in
-                    Button { selected = TakeRef(url: url) } label: {
-                        TakeRow(url: url)
-                    }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            TakeStore.delete(url)
-                            reload()
-                        } label: { Label("Delete", systemImage: "trash") }
-                    }
+                Section("Waiting for review") {
+                    ForEach(pending, id: \.self) { url in row(url) }
+                }
+                Section("Kept in Files") {
+                    ForEach(kept, id: \.self) { url in row(url) }
                 }
             }
             .overlay {
-                if takes.isEmpty {
-                    ContentUnavailableView("No unsaved takes", systemImage: "film",
-                                           description: Text("Takes you keep for later show up here."))
+                if pending.isEmpty && kept.isEmpty {
+                    ContentUnavailableView("No takes", systemImage: "film",
+                                           description: Text("Takes you record show up here."))
                 }
             }
-            .navigationTitle("Unsaved takes")
+            .navigationTitle("Takes")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
@@ -164,7 +179,20 @@ struct TakesView: View {
         }
     }
 
-    private func reload() { takes = TakeStore.all() }
+    private func row(_ url: URL) -> some View {
+        Button { selected = TakeRef(url: url) } label: { TakeRow(url: url) }
+            .swipeActions {
+                Button(role: .destructive) {
+                    TakeStore.discard(url)
+                    reload()
+                } label: { Label("Delete", systemImage: "trash") }
+            }
+    }
+
+    private func reload() {
+        pending = TakeStore.pending()
+        kept = TakeStore.kept()
+    }
 }
 
 struct TakeRow: View {

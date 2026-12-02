@@ -16,16 +16,15 @@ struct RecorderView: View {
     @State private var review: TakeRef?
     @State private var takeCount = 0
     @State private var scrollStartTask: Task<Void, Never>?
-    @State private var pinchBase: CGFloat?
 
     enum SheetKind: String, Identifiable {
         case scripts, settings, takes
         var id: String { rawValue }
     }
 
-    private var scriptText: String {
-        scripts.script(id: settings.selectedScriptID)?.body ?? "Tap Scripts to add a script."
-    }
+    private var preset: Preset { settings.active }
+    private var script: Script? { scripts.script(id: settings.selectedScriptID) }
+    private var scriptText: String { script?.body ?? "Tap Scripts to add a script." }
 
     var body: some View {
         ZStack {
@@ -34,15 +33,17 @@ struct RecorderView: View {
             // Camera + text use the whole screen, including behind the Dynamic Island.
             GeometryReader { geo in
                 ZStack {
-                    CameraPreview(camera: camera, fill: settings.capture.previewFill)
+                    CameraPreview(camera: camera, fill: preset.camera.previewFill)
                         .contentShape(Rectangle())
                         .onTapGesture {
                             withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
                         }
-                        .simultaneousGesture(pinchGesture)
+
+                    AidsOverlay(camera: camera, aids: preset.aids, fill: preset.camera.previewFill,
+                                landscapeUI: layoutKey.isLandscape)
 
                     PrompterOverlay(screen: geo.size, layoutKey: layoutKey, engine: engine,
-                                    text: scriptText, editing: editingLayout)
+                                    text: scriptText, editing: $editingLayout, showBar: chromeVisible)
                 }
                 .onAppear { layoutKey = LayoutKey.current(for: geo.size) }
                 .onChange(of: geo.size) { _, size in layoutKey = LayoutKey.current(for: size) }
@@ -53,6 +54,15 @@ struct RecorderView: View {
                 permissionMessage
             }
 
+            VStack(spacing: 6) {
+                if !camera.problems.isEmpty && !camera.isRecording {
+                    ProblemBanner(problems: camera.problems)
+                }
+                Spacer()
+            }
+            .padding(.top, layoutKey.isLandscape ? 8 : 60)
+            .padding(.horizontal, 16)
+
             controlsPanel
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: panelAlignment)
                 .padding(layoutKey.isLandscape ? 8 : 12)
@@ -61,27 +71,28 @@ struct RecorderView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            camera.start(side: settings.cameraSide, capture: settings.capture)
+            camera.start(with: settings.active)
             refreshTakeCount()
         }
-        .onChange(of: settings.capture) { _, newValue in camera.apply(newValue) }
+        .onChange(of: settings.active) { _, newValue in camera.apply(newValue) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { camera.resume() }
         }
         .onChange(of: camera.isRecording) { _, recording in
             if !recording {
                 scrollStartTask?.cancel()
-                if settings.style.linkScrollToRecord { engine.pause() }
+                engine.log = nil
+                if preset.prompter.linkToRecord { engine.pause() }
             }
         }
         .onChange(of: camera.finishedTake) { _, url in
             guard let url else { return }
             camera.finishedTake = nil
             refreshTakeCount()
-            if settings.capture.autoReview { review = TakeRef(url: url) }
+            if preset.ui.autoReview { review = TakeRef(url: url) }
         }
         .onChange(of: settings.selectedScriptID) { _, _ in engine.pause() }
-        .onCameraCaptureEvent(isEnabled: settings.capture.hardwareButtonsRecord && sheet == nil && review == nil) { event in
+        .onCameraCaptureEvent(isEnabled: preset.ui.hardwareButtons && sheet == nil && review == nil) { event in
             // Volume buttons and Camera Control start / stop recording.
             if event.phase == .ended { toggleRecording() }
         }
@@ -115,30 +126,33 @@ struct RecorderView: View {
         if camera.isRecording {
             camera.stopRecording()
         } else {
-            editingLayout = false
-            camera.startRecording()
-            if settings.style.linkScrollToRecord {
-                let delay = settings.style.scrollStartDelay
-                scrollStartTask?.cancel()
-                scrollStartTask = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(delay))
-                    if !Task.isCancelled && camera.isRecording { engine.play() }
-                }
+            startRecording()
+        }
+    }
+
+    private func startRecording() {
+        editingLayout = false
+        let p = preset
+        let take = settings.nextTakeNumber(for: p.name)
+        let name = TakeStore.fileName(pattern: p.files.namePattern, preset: p.name,
+                                      script: script?.displayTitle ?? "Script", take: take)
+        camera.startRecording(takeName: name, scriptName: script?.displayTitle ?? "", scriptText: scriptText)
+        if let side = camera.sidecar {
+            engine.log = { event, values in side.prompter(event, values) }
+            side.prompter("start", ["line": engine.currentLine])
+        }
+        if p.prompter.linkToRecord {
+            let delay = p.prompter.startDelaySec
+            scrollStartTask?.cancel()
+            scrollStartTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                if !Task.isCancelled && camera.isRecording { engine.play() }
             }
         }
     }
 
     private func refreshTakeCount() {
-        takeCount = TakeStore.all().count
-    }
-
-    private var pinchGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                if pinchBase == nil { pinchBase = camera.zoomFactor }
-                camera.setZoom((pinchBase ?? 1) * value.magnification)
-            }
-            .onEnded { _ in pinchBase = nil }
+        takeCount = TakeStore.pending().count
     }
 
     // MARK: - Layout of the controls
@@ -155,100 +169,70 @@ struct RecorderView: View {
     private var controlsPanel: some View {
         let side = layoutKey.isLandscape
         let outer = side ? AnyLayout(HStackLayout(alignment: .center, spacing: 10))
-                         : AnyLayout(VStackLayout(spacing: 12))
-        let inner = side ? AnyLayout(VStackLayout(spacing: 10))
-                         : AnyLayout(HStackLayout(spacing: 10))
+                         : AnyLayout(VStackLayout(alignment: .center, spacing: 10))
+        let inner = side ? AnyLayout(VStackLayout(alignment: .center, spacing: 12))
+                         : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
 
         return outer {
             if layoutKey == .landscapeCameraRight {
                 inner { mainGroup }
-                if chromeVisible { inner { prompterGroup(vertical: side) } }
                 if chromeVisible && showLenses { inner { lensGroup } }
             } else {
                 if chromeVisible && showLenses { inner { lensGroup } }
-                if chromeVisible { inner { prompterGroup(vertical: side) } }
                 inner { mainGroup }
             }
         }
-        .padding(chromeVisible ? 10 : 0)
+        .padding(.horizontal, chromeVisible ? 12 : 0)
+        .padding(.vertical, chromeVisible ? 10 : 0)
         .background {
             if chromeVisible {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.85)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(.black.opacity(0.35))
             }
+        }
+        .overlay(alignment: .top) {
+            statusLine
+                .fixedSize()
+                .alignmentGuide(.top) { d in d[.bottom] + 6 }
         }
     }
 
-    private var showLenses: Bool { camera.side == .back && camera.lenses.count > 1 }
+    /// Format, audio level and timer, shown just above (portrait) or on top of (landscape) the panel.
+    private var statusLine: some View {
+        HStack(spacing: 8) {
+            if camera.isRecording {
+                RecordingTimer(start: camera.recordingStart)
+            } else if chromeVisible {
+                Text(camera.formatSummary)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+            }
+            AudioMeter(db: camera.audioPeakDB)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(.black.opacity(0.45)))
+    }
+
+    private var showLenses: Bool { camera.position == .back && camera.lenses.count > 1 }
 
     @ViewBuilder private var lensGroup: some View {
         ForEach(camera.lenses) { lens in
-            let selected = lens.id == camera.currentLensID
-            Button { camera.select(lens) } label: {
-                Text(selected ? "\(lens.label)×" : lens.label)
+            let selected = lens.label == camera.lensLabel
+            Button { settings.active.camera.lens = lens.label } label: {
+                Text(lens.label)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
                     .foregroundStyle(selected ? .yellow : .white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .background(Circle().fill(.black.opacity(0.45)))
             }
             .disabled(camera.isRecording)
         }
     }
 
-    @ViewBuilder private func prompterGroup(vertical: Bool) -> some View {
-        CircleButton(system: editingLayout ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right",
-                     tint: editingLayout ? .yellow : .white) {
-            editingLayout.toggle()
-        }
-        if editingLayout {
-            CircleButton(system: "arrow.uturn.backward") { settings.resetLayout(for: layoutKey) }
-        } else {
-            CircleButton(system: "backward.end.fill") { engine.rewind() }
-        }
-        if vertical {
-            speedButton(+5)
-            speedLabel
-            speedButton(-5)
-        } else {
-            speedButton(-5)
-            speedLabel
-            speedButton(+5)
-        }
-        CircleButton(system: engine.isPlaying ? "pause.fill" : "play.fill",
-                     tint: engine.isPlaying ? .yellow : .white) {
-            engine.toggle()
-        }
-    }
-
-    private var speedLabel: some View {
-        VStack(spacing: 0) {
-            Text("\(Int(settings.style.speed))")
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .monospacedDigit()
-            Text("speed")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.secondary)
-        }
-        .frame(width: 44)
-    }
-
-    private func speedButton(_ delta: Double) -> some View {
-        CircleButton(system: delta > 0 ? "plus" : "minus") {
-            settings.style.speed = min(max(settings.style.speed + delta, 5), 300)
-        }
-    }
-
+    /// Symmetric row: two buttons, record, two buttons.
     @ViewBuilder private var mainGroup: some View {
-        if camera.isRecording {
-            RecordingTimer(start: camera.recordingStart)
-        } else if chromeVisible {
-            Text(camera.formatSummary)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
-        }
         if chromeVisible {
             CircleButton(system: "doc.text") { sheet = .scripts }
                 .disabled(camera.isRecording)
@@ -258,11 +242,11 @@ struct RecorderView: View {
         RecordButton(isRecording: camera.isRecording) { toggleRecording() }
         if chromeVisible {
             CircleButton(system: "arrow.triangle.2.circlepath.camera") {
-                camera.switchSide()
-                settings.cameraSide = camera.side
+                settings.active.camera.position = preset.camera.position == .front ? .back : .front
             }
             .disabled(camera.isRecording)
-            CircleButton(system: "slider.horizontal.3") { sheet = .settings }
+            CircleButton(system: "gearshape") { sheet = .settings }
+                .disabled(camera.isRecording)
         }
     }
 
@@ -290,6 +274,43 @@ struct TakeRef: Identifiable {
 }
 
 // MARK: - Small controls
+
+struct ProblemBanner: View {
+    let problems: [String]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(problems, id: \.self) { p in
+                Label(p, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.semibold))
+            }
+        }
+        .foregroundStyle(.black)
+        .padding(10)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.yellow))
+    }
+}
+
+struct AudioMeter: View {
+    let db: Float
+    var body: some View {
+        // -60 dBFS … 0 dBFS
+        let level = CGFloat(min(max((db + 60) / 60, 0), 1))
+        VStack(spacing: 2) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.2))
+                Capsule().fill(db > -3 ? Color.red : Color.green)
+                    .frame(width: 44 * level)
+            }
+            .frame(width: 44, height: 6)
+            Text(db <= -159 ? "–∞" : String(format: "%.0f dB", db))
+                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(db > -3 ? .red : .secondary)
+        }
+        .frame(width: 48)
+    }
+}
 
 struct CircleButton: View {
     let system: String

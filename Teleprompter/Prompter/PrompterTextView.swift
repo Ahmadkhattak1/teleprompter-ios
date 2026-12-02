@@ -1,31 +1,34 @@
 import SwiftUI
 import UIKit
 
-/// The scrolling script. Built on UITextView so very long scripts stay smooth,
-/// and so you can drag / flick the text by hand at any time, even mid-scroll.
+/// The scrolling script. Built on UITextView so very long scripts stay smooth, and so you can
+/// drag or flick the text by hand at any time, even while it auto-scrolls and while recording.
 struct PrompterTextView: UIViewRepresentable {
     let text: String
-    let style: PrompterStyle
+    let config: PrompterConfig
     let engine: PrompterEngine
     let rewindToken: Int
+    let backLineToken: Int
+    let lineStartToken: Int
     let interactive: Bool
 
     func makeUIView(context: Context) -> PrompterContainerView {
         let view = PrompterContainerView()
         view.engine = engine
-        view.apply(text: text, style: style)
-        view.lastRewindToken = rewindToken
+        view.apply(text: text, config: config)
+        view.tokens = (rewindToken, backLineToken, lineStartToken)
         return view
     }
 
     func updateUIView(_ view: PrompterContainerView, context: Context) {
         view.engine = engine
-        view.apply(text: text, style: style)
+        view.apply(text: text, config: config)
         view.textView.isUserInteractionEnabled = interactive
-        if rewindToken != view.lastRewindToken {
-            view.lastRewindToken = rewindToken
-            view.rewind()
-        }
+        let (r, b, l) = view.tokens
+        if rewindToken != r { view.jump(toLine: 0) }
+        if backLineToken != b { view.jump(toLine: max(view.currentLine - 1, 0)) }
+        if lineStartToken != l { view.jump(toLine: view.currentLine) }
+        view.tokens = (rewindToken, backLineToken, lineStartToken)
     }
 }
 
@@ -35,24 +38,25 @@ final class PrompterContainerView: UIView {
     private let fadeMask = CAGradientLayer()
 
     weak var engine: PrompterEngine?
-    var lastRewindToken = 0
+    var tokens = (0, 0, 0)
 
-    private var style = PrompterStyle()
+    private var config = PrompterConfig()
     private var appliedText: String?
     private var appliedLook: Look?
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
-    /// Exact scroll position, kept separately so very slow speeds don't get lost to pixel rounding.
+    /// Exact scroll position, kept separately so very slow speeds aren't lost to pixel rounding.
     private var exactOffset: CGFloat = 0
+    private var frameCounter = 0
 
-    /// The parts of the style that change the text layout.
+    /// Script lines and where each starts in the displayed text (UTF-16 offsets).
+    private var lines: [String] = []
+    private var lineStarts: [Int] = []
+    private(set) var currentLine = 0
+
     private struct Look: Equatable {
-        var fontSize: Double
-        var font: FontChoice
-        var weight: WeightChoice
-        var lineSpacing: Double
-        var alignment: TextAlign
-        var color: RGBA
+        var fontSize: Double, font: String, weight: String, lineSpacing: Double
+        var alignment: String, color: String, wordsPerLine: Int
     }
 
     override init(frame: CGRect) {
@@ -70,56 +74,84 @@ final class PrompterContainerView: UIView {
         textView.textContainer.lineFragmentPadding = 0
         textView.scrollsToTop = false
 
+        let tap = UITapGestureRecognizer(target: self, action: #selector(textTapped))
+        textView.addGestureRecognizer(tap)
+
         fadeHost.addSubview(textView)
         fadeHost.layer.mask = fadeMask
         addSubview(fadeHost)
 
         fadeMask.startPoint = CGPoint(x: 0.5, y: 0)
         fadeMask.endPoint = CGPoint(x: 0.5, y: 1)
-        fadeMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor,
-                           UIColor.black.cgColor, UIColor.clear.cgColor]
+        fadeMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Tap the text to start or pause scrolling.
+    @objc private func textTapped() {
+        guard !textView.isDecelerating else { return }
+        engine?.toggle()
+    }
+
     // MARK: Style
 
-    func apply(text: String, style: PrompterStyle) {
-        self.style = style
-        backgroundColor = style.backgroundColor.uiColor.withAlphaComponent(style.backgroundOpacity)
-        layer.cornerRadius = style.cornerRadius
-        fadeHost.transform = style.mirrorText ? CGAffineTransform(scaleX: -1, y: 1) : .identity
+    func apply(text: String, config: PrompterConfig) {
+        self.config = config
+        backgroundColor = config.backgroundUIColor.withAlphaComponent(config.backgroundOpacity)
+        layer.cornerRadius = config.cornerRadius
+        fadeHost.transform = config.mirror ? CGAffineTransform(scaleX: -1, y: 1) : .identity
 
-        let look = Look(fontSize: style.fontSize, font: style.font, weight: style.weight,
-                        lineSpacing: style.lineSpacing, alignment: style.alignment, color: style.textColor)
+        let look = Look(fontSize: config.fontSize, font: config.font, weight: config.weight,
+                        lineSpacing: config.lineSpacing, alignment: config.alignment,
+                        color: config.textColour, wordsPerLine: config.wordsPerLine)
         if text != appliedText || look != appliedLook {
             let textChanged = text != appliedText
-            let progress = scrollProgress
+            let keepLine = currentLine
             appliedText = text
             appliedLook = look
-            textView.attributedText = Self.attributed(text, style: style)
+            textView.attributedText = buildText(text, config: config)
             textView.layoutIfNeeded()
-            // Keep your place when you only change the size or spacing.
-            setOffset(textChanged ? 0 : progress * maxOffset)
+            if textChanged {
+                currentLine = 0
+                setOffset(0)
+            } else {
+                // Keep your place when you only change the size or spacing.
+                setOffset(offset(forLine: keepLine))
+            }
         }
         setNeedsLayout()
     }
 
-    static func attributed(_ text: String, style: PrompterStyle) -> NSAttributedString {
-        let base = UIFont.systemFont(ofSize: style.fontSize, weight: style.weight.uiWeight)
-        let font: UIFont
-        if let desc = base.fontDescriptor.withDesign(style.font.design) {
-            font = UIFont(descriptor: desc, size: style.fontSize)
-        } else {
-            font = base
-        }
+    private func buildText(_ text: String, config: PrompterConfig) -> NSAttributedString {
+        let base = UIFont.systemFont(ofSize: config.fontSize, weight: config.uiWeight)
+        let font = base.fontDescriptor.withDesign(config.fontDesign).map { UIFont(descriptor: $0, size: config.fontSize) } ?? base
         let para = NSMutableParagraphStyle()
-        para.lineSpacing = style.lineSpacing
-        para.paragraphSpacing = style.lineSpacing + style.fontSize * 0.4
-        para.alignment = style.alignment.nsAlignment
-        return NSAttributedString(string: text, attributes: [
+        para.lineSpacing = config.lineSpacing
+        para.paragraphSpacing = config.lineSpacing
+        para.alignment = config.textAlignment
+
+        // One script line = one line number, however it's wrapped on screen.
+        lines = text.components(separatedBy: .newlines)
+        lineStarts = []
+        var display = ""
+        var offset = 0
+        for line in lines {
+            lineStarts.append(offset)
+            var shown = line
+            if config.wordsPerLine > 0 {
+                let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                shown = stride(from: 0, to: words.count, by: config.wordsPerLine).map {
+                    words[$0..<min($0 + config.wordsPerLine, words.count)].joined(separator: " ")
+                }.joined(separator: "\u{2028}")   // soft line break, same paragraph
+            }
+            let piece = shown + "\n"
+            display += piece
+            offset += piece.utf16.count
+        }
+        return NSAttributedString(string: display, attributes: [
             .font: font,
-            .foregroundColor: style.textColor.uiColor,
+            .foregroundColor: config.textUIColor,
             .paragraphStyle: para,
         ])
     }
@@ -131,14 +163,14 @@ final class PrompterContainerView: UIView {
         fadeHost.bounds = CGRect(origin: .zero, size: bounds.size)
         fadeHost.center = CGPoint(x: bounds.midX, y: bounds.midY)
 
-        let pad = CGFloat(style.horizontalPadding)
+        let pad = CGFloat(config.sidePadding)
         let newFrame = CGRect(x: pad, y: 0, width: max(bounds.width - pad * 2, 20), height: bounds.height)
         if textView.frame != newFrame {
-            let progress = scrollProgress
+            let line = currentLine
             textView.frame = newFrame
             updateInsets()
             textView.layoutIfNeeded()
-            setOffset(progress * maxOffset)
+            setOffset(offset(forLine: line))
         } else {
             updateInsets()
         }
@@ -146,37 +178,72 @@ final class PrompterContainerView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fadeMask.frame = fadeHost.bounds
-        let top = min(max(style.fadeTop, 0), 0.5)
-        let bottom = min(max(style.fadeBottom, 0), 0.5)
+        let top = min(max(config.fadeTop, 0), 0.5)
+        let bottom = min(max(config.fadeBottom, 0), 0.5)
         fadeMask.locations = [0, NSNumber(value: top), NSNumber(value: 1 - bottom), 1]
         CATransaction.commit()
     }
 
     private func updateInsets() {
         let h = bounds.height
-        let top = h * CGFloat(min(max(style.readingPosition, 0), 0.9))
-        let insets = UIEdgeInsets(top: top, left: 0, bottom: max(h - top - CGFloat(style.fontSize) * 1.5, 0), right: 0)
-        if textView.textContainerInset != insets {
-            textView.textContainerInset = insets
+        let top = h * CGFloat(min(max(config.startLine, 0), 0.9))
+        let insets = UIEdgeInsets(top: top, left: 0, bottom: max(h - top - CGFloat(config.fontSize) * 1.5, 0), right: 0)
+        if textView.textContainerInset != insets { textView.textContainerInset = insets }
+    }
+
+    private var maxOffset: CGFloat { max(textView.contentSize.height - textView.bounds.height, 0) }
+
+    private func setOffset(_ y: CGFloat, animated: Bool = false) {
+        let clamped = min(max(y, 0), maxOffset)
+        exactOffset = clamped
+        textView.setContentOffset(CGPoint(x: 0, y: clamped), animated: animated)
+    }
+
+    // MARK: Lines
+
+    private func line(atCharacter offset: Int) -> Int {
+        var lo = 0, hi = lineStarts.count - 1, ans = 0
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if lineStarts[mid] <= offset { ans = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return ans
+    }
+
+    /// Script line under the reading position.
+    private func lineAtReadingPosition() -> Int {
+        guard !lineStarts.isEmpty else { return 0 }
+        let y = textView.contentOffset.y + textView.textContainerInset.top + CGFloat(config.fontSize) * 0.5
+        guard let pos = textView.closestPosition(to: CGPoint(x: 2, y: y)) else { return currentLine }
+        return line(atCharacter: textView.offset(from: textView.beginningOfDocument, to: pos))
+    }
+
+    /// Scroll offset that puts the start of `line` at the reading position.
+    private func offset(forLine index: Int) -> CGFloat {
+        guard index > 0, index < lineStarts.count,
+              let pos = textView.position(from: textView.beginningOfDocument, offset: lineStarts[index]) else { return 0 }
+        let rect = textView.caretRect(for: pos)
+        return rect.minY - textView.textContainerInset.top
+    }
+
+    func jump(toLine index: Int) {
+        let target = min(max(index, 0), max(lines.count - 1, 0))
+        let from = currentLine
+        setOffset(offset(forLine: target), animated: true)
+        currentLine = target
+        let text = lines.indices.contains(target) ? lines[target] : ""
+        DispatchQueue.main.async { [weak self] in
+            self?.engine?.jumped(from: from, to: target)
+            self?.engine?.lineReached(target, text: text)
         }
     }
 
-    private var maxOffset: CGFloat {
-        max(textView.contentSize.height - textView.bounds.height, 0)
-    }
-
-    private var scrollProgress: CGFloat {
-        let m = maxOffset
-        return m > 0 ? min(max(textView.contentOffset.y / m, 0), 1) : 0
-    }
-
-    private func setOffset(_ y: CGFloat, animated: Bool = false) {
-        exactOffset = y
-        textView.setContentOffset(CGPoint(x: 0, y: y), animated: animated)
-    }
-
-    func rewind() {
-        setOffset(0, animated: true)
+    private func trackLine() {
+        let l = lineAtReadingPosition()
+        if l != currentLine {
+            currentLine = l
+            engine?.lineReached(l, text: lines.indices.contains(l) ? lines[l] : "")
+        }
     }
 
     // MARK: Auto-scroll
@@ -207,17 +274,18 @@ final class PrompterContainerView: UIView {
         let dt = lastTimestamp > 0 ? min(now - lastTimestamp, 0.1) : 0
         lastTimestamp = now
 
+        frameCounter += 1
+        if frameCounter % 6 == 0 { trackLine() }
+
         guard let engine, engine.isPlaying, dt > 0 else { return }
-        // You are touching the text: let your finger win, then continue from where you left it.
+        // Your finger wins; auto-scroll continues from wherever you leave the text.
         if textView.isTracking || textView.isDragging || textView.isDecelerating {
             exactOffset = textView.contentOffset.y
             return
         }
-        if abs(textView.contentOffset.y - exactOffset) > 2 {
-            exactOffset = textView.contentOffset.y
-        }
+        if abs(textView.contentOffset.y - exactOffset) > 2 { exactOffset = textView.contentOffset.y }
         let limit = maxOffset
-        var y = exactOffset + CGFloat(style.speed * dt)
+        var y = exactOffset + CGFloat(config.pointsPerSecond * dt)
         if y >= limit {
             y = limit
             engine.reachedEnd()
@@ -230,10 +298,6 @@ final class PrompterContainerView: UIView {
 private final class DisplayLinkProxy: NSObject {
     weak var owner: PrompterContainerView?
     @objc func tick(_ link: CADisplayLink) {
-        if let owner {
-            owner.tick(link)
-        } else {
-            link.invalidate()
-        }
+        if let owner { owner.tick(link) } else { link.invalidate() }
     }
 }

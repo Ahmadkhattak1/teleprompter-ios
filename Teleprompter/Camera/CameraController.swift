@@ -2,63 +2,117 @@ import AVFoundation
 import UIKit
 import Observation
 
-/// One button in the lens picker, e.g. "0.5", "1", "2", "4".
-struct Lens: Identifiable, Equatable {
-    let deviceID: String
-    let zoom: CGFloat        // videoZoomFactor applied on that physical camera
-    let label: String
-    var id: String { "\(deviceID)@\(zoom)" }
+struct MicOption: Identifiable, Hashable {
+    let id: String     // "builtin" or the port name
+    let name: String
 }
 
-/// Owns the capture session: picks the camera and format, records movies.
-/// All session work happens on `sessionQueue`; UI state is only changed on the main thread.
+enum CameraWarning: String, CaseIterable, Identifiable {
+    case droppedFrames, hot, lowStorage, lowBattery, lowLight, orientation, voiceIsolation
+    var id: String { rawValue }
+}
+
+/// Owns the capture session. Session work runs on `sessionQueue`, frames and the file writer on
+/// `dataQueue`, and UI state is only changed on the main thread.
 @Observable
 final class CameraController: NSObject {
     enum Access { case unknown, granted, denied }
 
-    // UI state (main thread only)
+    // MARK: UI state (main thread)
     var access: Access = .unknown
-    var side: CameraSide = .front
-    var lenses: [Lens] = []
-    var currentLensID: String?
-    var zoomFactor: CGFloat = 1
+    var position: CameraPosition = .front
+    var lensLabel = "1x"
+    var lenses: [LensInfo] = []
     var isRecording = false
     var recordingStart: Date?
     var formatSummary = ""
+    /// Settings this camera can't do, each naming the nearest option. Shown as a banner.
+    var problems: [String] = []
     var errorMessage: String?
-    /// Set when a take finishes; the view picks it up and shows the review screen.
     var finishedTake: URL?
 
+    var audioPeakDB: Float = -160
+    var micName = ""
+    var mics: [MicOption] = []
+
+    var isoReading: Float = 0
+    var shutterReading: Double = 0
+    var kelvinReading: Double = 0
+    var lensPositionReading: Float = 0
+    var isoRange: ClosedRange<Float> = 25...3200
+    var shutterRange: ClosedRange<Double> = (1.0 / 8000)...(1.0 / 30)
+
+    var warnings: Set<CameraWarning> = []
+    var droppedFrames = 0
+    var storageMinutesLeft: Int = 0
+    var zebraImage: CGImage?
+    var hdrActive = false
+    /// Size of the frames the recording will have, e.g. 3840×2160.
+    var frameSize = CGSize(width: 3840, height: 2160)
+
+    // MARK: Capture objects
     let session = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "teleprompter.camera.session")
-    private let movieOutput = AVCaptureMovieFileOutput()
+    private let sessionQueue = DispatchQueue(label: "ayk.camera.session")
+    private let dataQueue = DispatchQueue(label: "ayk.camera.data", qos: .userInitiated)
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private let audioOutput = AVCaptureAudioDataOutput()
+
     @ObservationIgnored private var videoInput: AVCaptureDeviceInput?
     @ObservationIgnored private var audioInput: AVCaptureDeviceInput?
-    @ObservationIgnored private var capture = CaptureSettings()
     @ObservationIgnored private var started = false
+    /// Preset as applied, main-thread copy.
+    @ObservationIgnored private var appliedPreset: Preset?
+    /// Preset as applied, session-queue copy.
+    @ObservationIgnored private var sessionPreset: Preset?
+    @ObservationIgnored private var activeFormatFPS = 30
+    @ObservationIgnored private var activeDims = (w: Int32(3840), h: Int32(2160))
 
-    // Preview / rotation (main thread)
+    // Data queue only
+    @ObservationIgnored private let recorder = MovieRecorder()
+    @ObservationIgnored private var dataSidecar: Sidecar?
+    @ObservationIgnored private var lastAudioFormat: CMFormatDescription?
+    @ObservationIgnored private var zebraOn = false
+    @ObservationIgnored private var zebraThreshold: Double = 95
+    @ObservationIgnored private var zebraCounter = 0
+    @ObservationIgnored private var originPublished = false
+
+    // Shared, lock protected
+    @ObservationIgnored private let clockLock = NSLock()
+    @ObservationIgnored private var videoClockOrigin: Double?
+
+    // Main thread
+    @ObservationIgnored private(set) var sidecar: Sidecar?
     @ObservationIgnored private weak var previewLayer: AVCaptureVideoPreviewLayer?
     @ObservationIgnored private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     @ObservationIgnored private var rotationObservation: NSKeyValueObservation?
     @ObservationIgnored private var currentDevice: AVCaptureDevice?
+    @ObservationIgnored private var monitorTimer: Timer?
+    @ObservationIgnored private var routeObserver: NSObjectProtocol?
 
     // MARK: - Lifecycle
 
-    func start(side: CameraSide, capture: CaptureSettings) {
+    func start(with preset: Preset) {
         guard !started else { resume(); return }
         started = true
-        self.side = side
+        appliedPreset = preset
+        UIDevice.current.isBatteryMonitoringEnabled = true
         Task {
             let videoOK = await Self.requestAccess(.video)
-            _ = await Self.requestAccess(.audio)   // video still works without the mic
-            await MainActor.run { self.access = videoOK ? .granted : .denied }
+            _ = await Self.requestAccess(.audio)
+            await MainActor.run {
+                self.access = videoOK ? .granted : .denied
+                if videoOK { self.startMonitoring() }
+            }
             guard videoOK else { return }
             self.sessionQueue.async {
-                self.capture = capture
-                self.configure(side: side, lensID: nil, zoom: nil)
+                self.configureAudioSession(preset.audio)
+                self.configureSession(preset)
                 self.session.startRunning()
             }
+        }
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshMics()
         }
     }
 
@@ -76,83 +130,508 @@ final class CameraController: NSObject {
         }
     }
 
-    // MARK: - Public controls
+    // MARK: - Applying settings
 
-    func switchSide() {
-        guard !isRecording else { return }
-        let newSide: CameraSide = side == .front ? .back : .front
-        side = newSide
-        sessionQueue.async { self.configure(side: newSide, lensID: nil, zoom: nil) }
-    }
+    /// Call whenever the active preset changes. Format, camera and audio settings are
+    /// ignored while recording (the UI locks them); image controls apply live and are logged.
+    func apply(_ p: Preset) {
+        guard started else { appliedPreset = p; return }
+        let old = appliedPreset
+        appliedPreset = p
 
-    func select(_ lens: Lens) {
-        guard !isRecording || lens.deviceID == currentDevice?.uniqueID else { return }
-        let s = side
-        sessionQueue.async { self.configure(side: s, lensID: lens.deviceID, zoom: lens.zoom) }
-    }
+        let cameraChanged = old?.camera.position != p.camera.position || old?.camera.lens != p.camera.lens
+            || old?.format != p.format
+        let audioChanged = old?.audio != p.audio
+        let imageChanged = old?.exposure != p.exposure || old?.whiteBalance != p.whiteBalance || old?.focus != p.focus
 
-    func setZoom(_ factor: CGFloat) {
+        if old?.camera.mirrorPreview != p.camera.mirrorPreview { updatePreviewMirroring() }
+        dataQueue.async {
+            self.zebraOn = p.aids.zebras
+            self.zebraThreshold = p.aids.zebraThreshold
+        }
+        if !p.aids.zebras { zebraImage = nil }
+
+        if isRecording {
+            if imageChanged {
+                logImageControls(p, old: old)
+                sessionQueue.async {
+                    self.sessionPreset = p
+                    self.applyImageControls(p, ramp: true)
+                }
+            }
+            return
+        }
         sessionQueue.async {
-            guard let device = self.videoInput?.device else { return }
-            let z = min(max(factor, device.minAvailableVideoZoomFactor),
-                        min(device.activeFormat.videoMaxZoomFactor, 15))
+            if audioChanged { self.configureAudioSession(p.audio) }
+            if cameraChanged {
+                self.configureSession(p)
+            } else {
+                self.sessionPreset = p
+                if imageChanged { self.applyImageControls(p, ramp: true) }
+            }
+        }
+    }
+
+    // MARK: - Session configuration (session queue)
+
+    private func configureSession(_ p: Preset) {
+        sessionPreset = p
+        let caps = CameraCapabilities.query(position: p.camera.position)
+        var problems = caps.problems(for: p)
+        guard let device = caps.device(forLens: p.camera.lens) else {
+            DispatchQueue.main.async { self.problems = problems; self.errorMessage = "No camera found." }
+            return
+        }
+
+        session.beginConfiguration()
+        session.sessionPreset = .inputPriority
+        session.automaticallyConfiguresApplicationAudioSession = false
+        session.automaticallyConfiguresCaptureDeviceForWideColor = false
+
+        if videoInput?.device != device {
+            let old = videoInput
+            if let old { session.removeInput(old) }
+            if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
+                session.addInput(input)
+                videoInput = input
+            } else if let old, session.canAddInput(old) {
+                session.addInput(old)
+            }
+        }
+        if audioInput == nil { addAudioInput() }
+
+        if !session.outputs.contains(videoOutput), session.canAddOutput(videoOutput) {
+            videoOutput.alwaysDiscardsLateVideoFrames = false
+            videoOutput.setSampleBufferDelegate(self, queue: dataQueue)
+            session.addOutput(videoOutput)
+        }
+        if !session.outputs.contains(audioOutput), session.canAddOutput(audioOutput) {
+            audioOutput.setSampleBufferDelegate(self, queue: dataQueue)
+            session.addOutput(audioOutput)
+        }
+
+        var summary = "No format"
+        var hdr = false
+        if let n = CameraCapabilities.nearest(for: device, p.format) {
+            let format = n.3
+            let fps = n.1.rawValue
             do {
                 try device.lockForConfiguration()
-                device.videoZoomFactor = z
+                device.activeFormat = format
+                // Constant frame rate: min = max frame duration.
+                let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
+                device.activeVideoMinFrameDuration = duration
+                device.activeVideoMaxFrameDuration = duration
+                if n.2 == .hdr, format.supportedColorSpaces.contains(.HLG_BT2020) {
+                    device.activeColorSpace = .HLG_BT2020
+                    hdr = true
+                } else if format.supportedColorSpaces.contains(.sRGB) {
+                    device.activeColorSpace = .sRGB
+                }
+                device.videoZoomFactor = 1   // no digital zoom
                 device.unlockForConfiguration()
-                DispatchQueue.main.async { self.zoomFactor = z }
-            } catch {}
+            } catch {
+                problems.append("Couldn't set the camera format.")
+            }
+            activeFormatFPS = fps
+            let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            activeDims = (d.width, d.height)
+            let pixel = hdr ? CameraCapabilities.tenBit : CameraCapabilities.eightBit
+            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixel]
+
+            var actual = p.format
+            actual.resolution = n.0
+            actual.fps = n.1
+            actual.colour = hdr ? .hdr : .sdr
+            let orient = p.format.orientation == .landscape ? "16:9" : "9:16"
+            summary = "\(n.0.label) · \(fps)p · \(orient) · \(hdr ? "HDR" : "SDR") · \(Int(actual.mbps)) Mbps"
+        }
+
+        if let conn = videoOutput.connection(with: .video) {
+            if conn.isVideoMirroringSupported {
+                conn.automaticallyAdjustsVideoMirroring = false
+                conn.isVideoMirrored = false   // recordings are never mirrored
+            }
+            if conn.isVideoStabilizationSupported {
+                let want: AVCaptureVideoStabilizationMode
+                switch p.format.stabilization {
+                case .off: want = .off
+                case .standard: want = .standard
+                case .cinematic: want = .cinematic
+                }
+                conn.preferredVideoStabilizationMode = device.activeFormat.isVideoStabilizationModeSupported(want) ? want : .off
+            }
+        }
+        session.commitConfiguration()
+
+        applyImageControls(p, ramp: false)
+
+        let lensLabel = caps.lenses.first { $0.deviceID == device.uniqueID }?.label ?? "1x"
+        let isoRange = device.activeFormat.minISO...max(device.activeFormat.maxISO, device.activeFormat.minISO + 1)
+        let maxShutter = min(CMTimeGetSeconds(device.activeFormat.maxExposureDuration), 1.0 / Double(activeFormatFPS))
+        let minShutter = CMTimeGetSeconds(device.activeFormat.minExposureDuration)
+        let dims = activeDims
+        DispatchQueue.main.async {
+            self.position = p.camera.position
+            self.lenses = caps.lenses
+            self.lensLabel = lensLabel
+            self.formatSummary = summary
+            self.hdrActive = hdr
+            self.problems = problems + self.audioProblems
+            self.isoRange = isoRange
+            self.shutterRange = minShutter...max(maxShutter, minShutter)
+            self.frameSize = p.format.orientation == .landscape
+                ? CGSize(width: Int(dims.w), height: Int(dims.h))
+                : CGSize(width: Int(dims.h), height: Int(dims.w))
+            self.currentDevice = device
+            self.updateRotationCoordinator()
+            self.updatePreviewMirroring()
         }
     }
 
-    func apply(_ newCapture: CaptureSettings) {
-        guard !isRecording else { return }
-        let s = side
-        let lensID = currentDevice?.uniqueID
-        let z = zoomFactor
-        sessionQueue.async {
-            let old = self.capture
-            self.capture = newCapture
-            guard self.started else { return }
-            let needsReconfigure = old.resolution != newCapture.resolution
-                || old.frameRate != newCapture.frameRate
-                || old.hdr != newCapture.hdr
-            if needsReconfigure {
-                self.configure(side: s, lensID: lensID, zoom: z)
+    private func addAudioInput() {
+        if let old = audioInput { session.removeInput(old); audioInput = nil }
+        if let mic = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
+            session.addInput(input)
+            audioInput = input
+        }
+    }
+
+    // MARK: - Audio (session queue)
+
+    @ObservationIgnored private var audioProblems: [String] = []
+
+    private func configureAudioSession(_ a: AudioConfig) {
+        let s = AVAudioSession.sharedInstance()
+        // Measurement mode turns off the system's noise suppression and auto gain.
+        let mode: AVAudioSession.Mode = (a.processing || a.gain == .auto) ? .videoRecording : .measurement
+        do {
+            try s.setCategory(.playAndRecord, mode: mode, options: [.defaultToSpeaker])
+            try s.setPreferredSampleRate(Double(a.sampleRate))
+            try s.setActive(true)
+        } catch {
+            DispatchQueue.main.async { self.errorMessage = "Audio setup failed: \(error.localizedDescription)" }
+        }
+        var issues: [String] = []
+        let inputs = Self.usableInputs(s)
+        let chosen: AVAudioSessionPortDescription?
+        if a.input == "builtin" {
+            chosen = inputs.first { $0.portType == .builtInMic }
+        } else if let match = inputs.first(where: { $0.portName == a.input }) {
+            chosen = match
+        } else {
+            chosen = inputs.first { $0.portType == .builtInMic }
+            issues.append("Mic \"\(a.input)\" isn't connected. Using the iPhone microphone.")
+        }
+        if let chosen { try? s.setPreferredInput(chosen) }
+        if a.gain == .manual {
+            if s.isInputGainSettable {
+                try? s.setInputGain(Float(min(max((a.gainDb + 20) / 40, 0), 1)))
             } else {
-                self.session.beginConfiguration()
-                self.configureConnections()
-                self.session.commitConfiguration()
-                self.updatePreviewMirroring()
+                issues.append("This mic doesn't allow manual gain.")
+            }
+        }
+        audioProblems = issues
+        // Re-add the mic so capture follows the new route.
+        session.beginConfiguration()
+        addAudioInput()
+        session.commitConfiguration()
+        DispatchQueue.main.async { self.refreshMics() }
+    }
+
+    private static func usableInputs(_ s: AVAudioSession) -> [AVAudioSessionPortDescription] {
+        // Bluetooth adds delay and lowers quality, so it's left out on purpose.
+        (s.availableInputs ?? []).filter { ![.bluetoothHFP, .bluetoothLE, .bluetoothA2DP].contains($0.portType) }
+    }
+
+    private func refreshMics() {
+        let s = AVAudioSession.sharedInstance()
+        mics = Self.usableInputs(s).map { port in
+            port.portType == .builtInMic ? MicOption(id: "builtin", name: "iPhone microphone") : MicOption(id: port.portName, name: port.portName)
+        }
+        if let current = s.currentRoute.inputs.first {
+            micName = current.portType == .builtInMic ? "iPhone microphone" : current.portName
+        } else {
+            micName = "No microphone"
+        }
+    }
+
+    /// Opens the system menu where Voice Isolation can be turned off.
+    func showMicModes() {
+        AVCaptureDevice.showSystemUserInterface(.microphoneModes)
+    }
+
+    // MARK: - Image controls (session queue)
+
+    private func applyImageControls(_ p: Preset, ramp: Bool) {
+        guard let device = videoInput?.device else { return }
+        let frame = 1.0 / Double(activeFormatFPS)
+        do { try device.lockForConfiguration() } catch { return }
+
+        // Face-driven metering is built into iOS.
+        device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = false
+        device.isFaceDrivenAutoExposureEnabled = p.exposure.faceMetering
+        device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = false
+        device.isFaceDrivenAutoFocusEnabled = p.focus.faceTracking
+
+        // Exposure
+        switch p.exposure.mode {
+        case .auto:
+            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        case .lock:
+            if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+        case .manual:
+            break
+        }
+        // White balance
+        switch p.whiteBalance.mode {
+        case .auto:
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
+        case .lock:
+            if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked }
+        default:
+            break
+        }
+        // Focus
+        switch p.focus.mode {
+        case .auto:
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+                device.focusMode = .continuousAutoFocus
+            }
+        case .lock:
+            if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+        case .manual:
+            break
+        }
+        device.unlockForConfiguration()
+
+        // Values that can ramp smoothly (~0.3 s) so changes during a take never jump.
+        let minBias = device.minExposureTargetBias, maxBias = device.maxExposureTargetBias
+        let targetBias = Float(min(max(p.exposure.bias, Double(minBias)), Double(maxBias)))
+        if p.exposure.mode == .auto {
+            rampValues(from: [device.exposureTargetBias], to: [targetBias], ramp: ramp) { d, v in
+                d.setExposureTargetBias(v[0], completionHandler: nil)
+            }
+        }
+        if p.exposure.mode == .manual, device.isExposureModeSupported(.custom) {
+            let fmt = device.activeFormat
+            let iso = Float(min(max(p.exposure.iso, Double(fmt.minISO)), Double(fmt.maxISO)))
+            let maxDur = min(CMTimeGetSeconds(fmt.maxExposureDuration), frame)   // never longer than a frame
+            let shutter = min(max(p.exposure.shutterSeconds ?? frame / 2, CMTimeGetSeconds(fmt.minExposureDuration)), maxDur)
+            let fromISO = device.iso
+            let fromDur = Float(CMTimeGetSeconds(device.exposureDuration))
+            rampValues(from: [fromISO, fromDur], to: [iso, Float(shutter)], ramp: ramp) { d, v in
+                d.setExposureModeCustom(duration: CMTime(seconds: Double(v[1]), preferredTimescale: 1_000_000),
+                                        iso: v[0], completionHandler: nil)
+            }
+        }
+        if let kelvin = p.whiteBalance.mode.presetKelvin ?? (p.whiteBalance.mode == .kelvin ? p.whiteBalance.kelvin : nil),
+           device.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
+            let fromK = device.temperatureAndTintValues(for: device.deviceWhiteBalanceGains).temperature
+            rampValues(from: [fromK], to: [Float(kelvin)], ramp: ramp) { d, v in
+                d.setWhiteBalanceModeLocked(with: Self.gains(kelvin: v[0], device: d), completionHandler: nil)
+            }
+        }
+        if p.focus.mode == .manual, device.isLockingFocusWithCustomLensPositionSupported {
+            rampValues(from: [device.lensPosition], to: [Float(p.focus.position)], ramp: ramp) { d, v in
+                d.setFocusModeLocked(lensPosition: min(max(v[0], 0), 1), completionHandler: nil)
             }
         }
     }
 
-    // MARK: - Recording
-
-    func toggleRecording() {
-        isRecording ? stopRecording() : startRecording()
+    private func rampValues(from: [Float], to: [Float], ramp: Bool, apply: @escaping (AVCaptureDevice, [Float]) -> Void) {
+        let steps = ramp ? 9 : 1
+        for i in 1...steps {
+            let t = Float(i) / Float(steps)
+            let values = zip(from, to).map { $0 + ($1 - $0) * t }
+            sessionQueue.asyncAfter(deadline: .now() + 0.3 * Double(i - 1) / Double(max(steps - 1, 1))) {
+                guard let d = self.videoInput?.device, (try? d.lockForConfiguration()) != nil else { return }
+                apply(d, values)
+                d.unlockForConfiguration()
+            }
+        }
     }
 
-    func startRecording() {
-        guard access == .granted, !isRecording else { return }
-        isRecording = true
-        recordingStart = Date()
-        // Record "horizon level": a landscape phone gives a landscape video, portrait gives portrait.
-        let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 90
-        let url = TakeStore.newTakeURL()
+    private static func gains(kelvin: Float, device: AVCaptureDevice) -> AVCaptureDevice.WhiteBalanceGains {
+        var g = device.deviceWhiteBalanceGains(for: AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: kelvin, tint: 0))
+        let maxG = device.maxWhiteBalanceGain
+        g.redGain = min(max(g.redGain, 1), maxG)
+        g.greenGain = min(max(g.greenGain, 1), maxG)
+        g.blueGain = min(max(g.blueGain, 1), maxG)
+        return g
+    }
+
+    /// Tap to focus (and meter) at a point in the preview.
+    func focus(atLayerPoint point: CGPoint) {
+        guard let layer = previewLayer else { return }
+        let devicePoint = layer.captureDevicePointConverted(fromLayerPoint: point)
         sessionQueue.async {
-            guard !self.movieOutput.isRecording else { return }
-            if let conn = self.movieOutput.connection(with: .video), conn.isVideoRotationAngleSupported(angle) {
+            guard let d = self.videoInput?.device, (try? d.lockForConfiguration()) != nil else { return }
+            if d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.continuousAutoFocus),
+               self.sessionPreset?.focus.mode == .auto {
+                d.focusPointOfInterest = devicePoint
+                d.focusMode = .continuousAutoFocus
+            }
+            if d.isExposurePointOfInterestSupported, self.sessionPreset?.exposure.mode == .auto {
+                d.exposurePointOfInterest = devicePoint
+                d.exposureMode = .continuousAutoExposure
+            }
+            d.unlockForConfiguration()
+        }
+        sidecar?.control("tapFocus", ["x": Double(devicePoint.x), "y": Double(devicePoint.y)])
+    }
+
+    private func logImageControls(_ p: Preset, old: Preset?) {
+        guard let sidecar else { return }
+        if old?.exposure != p.exposure {
+            sidecar.control("exposure", ["mode": p.exposure.mode.rawValue, "bias": p.exposure.bias,
+                                         "iso": p.exposure.mode == .manual ? p.exposure.iso : Double(isoReading),
+                                         "shutter": p.exposure.mode == .manual ? p.exposure.shutter : Self.shutterString(shutterReading)])
+        }
+        if old?.whiteBalance != p.whiteBalance {
+            sidecar.control("whiteBalance", ["mode": p.whiteBalance.mode.rawValue,
+                                             "kelvin": p.whiteBalance.mode.presetKelvin ?? (p.whiteBalance.mode == .kelvin ? p.whiteBalance.kelvin : kelvinReading.rounded())])
+        }
+        if old?.focus != p.focus {
+            sidecar.control("focus", ["mode": p.focus.mode.rawValue,
+                                      "position": p.focus.mode == .manual ? p.focus.position : Double(lensPositionReading)])
+        }
+    }
+
+    static func shutterString(_ seconds: Double) -> String {
+        guard seconds > 0 else { return "–" }
+        return seconds >= 0.5 ? String(format: "%.1fs", seconds) : "1/\(Int((1 / seconds).rounded()))"
+    }
+
+    // MARK: - Recording (main thread entry points)
+
+    func startRecording(takeName: String, scriptName: String, scriptText: String) {
+        guard access == .granted, !isRecording, let p = appliedPreset else { return }
+        isRecording = true
+        recordingStart = nil
+        droppedFrames = 0
+        let angle = recordingAngle(for: p.format.orientation)
+        let url = TakeStore.newTakeURL(name: takeName)
+        let side = Sidecar(preset: p, scriptName: scriptName, scriptText: scriptText,
+                           lens: lensLabel, position: p.camera.position.rawValue)
+        side.clock = { [weak self] in self?.currentVideoTime() ?? 0 }
+        sidecar = side
+        side.control("initial", [
+            "exposure": ["mode": p.exposure.mode.rawValue, "bias": p.exposure.bias, "iso": Double(isoReading),
+                         "shutter": Self.shutterString(shutterReading)] as [String: Any],
+            "whiteBalance": ["mode": p.whiteBalance.mode.rawValue, "kelvin": kelvinReading.rounded()] as [String: Any],
+            "focus": ["mode": p.focus.mode.rawValue, "position": Double(lensPositionReading)] as [String: Any],
+        ], time: 0)
+        clockLock.lock(); videoClockOrigin = nil; clockLock.unlock()
+
+        sessionQueue.async {
+            if let conn = self.videoOutput.connection(with: .video), conn.isVideoRotationAngleSupported(angle) {
                 conn.videoRotationAngle = angle
             }
-            self.movieOutput.startRecording(to: url, recordingDelegate: self)
+            let landscape = p.format.orientation == .landscape
+            let w = Int(landscape ? self.activeDims.w : self.activeDims.h)
+            let h = Int(landscape ? self.activeDims.h : self.activeDims.w)
+            var actual = p.format
+            actual.fps = FrameRate(rawValue: self.activeFormatFPS) ?? p.format.fps
+            if self.activeDims.h < 2160 { actual.resolution = .hd1080 }
+            let plan = RecordingPlan(url: url, width: w, height: h, fps: self.activeFormatFPS, codec: p.format.codec,
+                                     mbps: actual.mbps, colour: self.hdrActive ? .hdr : .sdr, audio: p.audio)
+            self.dataQueue.async {
+                do {
+                    self.originPublished = false
+                    self.recorder.onDroppedFrame = { [weak self] t, reason in
+                        self?.dataSidecar?.warning("droppedFrame", reason, time: t)
+                        DispatchQueue.main.async { self?.droppedFrames += 1 }
+                    }
+                    try self.recorder.start(plan, audioFormat: self.lastAudioFormat)
+                    self.dataSidecar = side
+                } catch {
+                    DispatchQueue.main.async {
+                        self.isRecording = false
+                        self.sidecar = nil
+                        self.errorMessage = "Couldn't start recording: \(error.localizedDescription)"
+                    }
+                }
+            }
         }
     }
 
     func stopRecording() {
+        guard isRecording, let p = appliedPreset else { return }
+        let codec = p.format.codec.label + (hdrActive ? " HDR" : "")
+        let mic = micName
+        dataQueue.async {
+            let duration = self.recorder.duration
+            let frames = self.recorder.framesWritten
+            let side = self.dataSidecar
+            self.recorder.finish(on: self.dataQueue) { result in
+                self.dataSidecar = nil
+                switch result {
+                case .success(let url):
+                    if p.files.sidecar {
+                        side?.write(videoURL: url, duration: duration, frames: frames, codec: codec,
+                                    width: Int(self.frameSizeForSidecar(p).width), height: Int(self.frameSizeForSidecar(p).height),
+                                    fps: self.activeFormatFPS, requestedMbps: self.requestedMbps(p), audio: p.audio, mic: mic)
+                    }
+                    DispatchQueue.main.async {
+                        self.isRecording = false
+                        self.recordingStart = nil
+                        self.sidecar = nil
+                        self.finishedTake = url
+                        self.resetDataRotation()
+                    }
+                case .failure(let error):
+                    DispatchQueue.main.async {
+                        self.isRecording = false
+                        self.recordingStart = nil
+                        self.sidecar = nil
+                        self.errorMessage = "Recording failed: \(error.localizedDescription)"
+                        self.resetDataRotation()
+                    }
+                }
+            }
+        }
+    }
+
+    private func frameSizeForSidecar(_ p: Preset) -> CGSize {
+        p.format.orientation == .landscape
+            ? CGSize(width: Int(activeDims.w), height: Int(activeDims.h))
+            : CGSize(width: Int(activeDims.h), height: Int(activeDims.w))
+    }
+
+    private func requestedMbps(_ p: Preset) -> Double {
+        var f = p.format
+        f.fps = FrameRate(rawValue: activeFormatFPS) ?? f.fps
+        if activeDims.h < 2160 { f.resolution = .hd1080 }
+        return f.mbps
+    }
+
+    /// Seconds on the video clock (first frame = 0).
+    func currentVideoTime() -> Double {
+        clockLock.lock()
+        let origin = videoClockOrigin
+        clockLock.unlock()
+        guard let origin else { return 0 }
+        let clock = session.synchronizationClock ?? CMClockGetHostTimeClock()
+        return max(0, CMTimeGetSeconds(CMClockGetTime(clock)) - origin)
+    }
+
+    /// Landscape: 0° or 180° (whichever way the phone is held), vertical: 90° or 270°.
+    private func recordingAngle(for orientation: RecordOrientation) -> CGFloat {
+        let horizon = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 90
+        let isLandscapeAngle = horizon == 0 || horizon == 180
+        if orientation == .landscape { return isLandscapeAngle ? horizon : 0 }
+        return isLandscapeAngle ? 90 : horizon
+    }
+
+    private func resetDataRotation() {
+        guard let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelPreview else { return }
         sessionQueue.async {
-            if self.movieOutput.isRecording { self.movieOutput.stopRecording() }
+            if let conn = self.videoOutput.connection(with: .video), conn.isVideoRotationAngleSupported(angle) {
+                conn.videoRotationAngle = angle
+            }
         }
     }
 
@@ -174,251 +653,178 @@ final class CameraController: NSObject {
                                                   options: [.initial, .new]) { [weak self] c, _ in
             let angle = c.videoRotationAngleForHorizonLevelPreview
             DispatchQueue.main.async {
-                guard let conn = self?.previewLayer?.connection,
-                      conn.isVideoRotationAngleSupported(angle) else { return }
-                conn.videoRotationAngle = angle
+                guard let self else { return }
+                if let conn = self.previewLayer?.connection, conn.isVideoRotationAngleSupported(angle) {
+                    conn.videoRotationAngle = angle
+                }
+                // Frames used for zebras follow the preview while not recording.
+                if !self.isRecording { self.resetDataRotation() }
             }
         }
     }
 
     private func updatePreviewMirroring() {
-        let mirror = capture.mirrorFrontPreview
-        DispatchQueue.main.async {
-            guard let conn = self.previewLayer?.connection, conn.isVideoMirroringSupported else { return }
-            conn.automaticallyAdjustsVideoMirroring = false
-            conn.isVideoMirrored = (self.side == .front) && mirror
+        let mirror = appliedPreset?.camera.mirrorPreview ?? true
+        let front = position == .front
+        guard let conn = previewLayer?.connection, conn.isVideoMirroringSupported else { return }
+        conn.automaticallyAdjustsVideoMirroring = false
+        conn.isVideoMirrored = front && mirror
+    }
+
+    var previewIsMirrored: Bool { position == .front && (appliedPreset?.camera.mirrorPreview ?? true) }
+
+    // MARK: - Monitoring (main thread)
+
+    private func startMonitoring() {
+        monitorTimer?.invalidate()
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            self?.monitorTick()
         }
     }
 
-    // MARK: - Session configuration (session queue)
+    private func monitorTick() {
+        // Audio peak (dBFS), held briefly by the system.
+        let levels = audioOutput.connections.first?.audioChannels.map(\.peakHoldLevel) ?? []
+        audioPeakDB = levels.max() ?? -160
 
-    private func configure(side: CameraSide, lensID: String?, zoom: CGFloat?) {
-        let available = Self.lensOptions(for: side)
-        let devices = Self.physicalDevices(for: side)
-        guard let device = devices.first(where: { $0.uniqueID == lensID })
-                ?? devices.first(where: { $0.deviceType == .builtInWideAngleCamera })
-                ?? devices.first else {
-            DispatchQueue.main.async { self.errorMessage = "No camera found." }
+        if let d = currentDevice {
+            isoReading = d.iso
+            shutterReading = CMTimeGetSeconds(d.exposureDuration)
+            kelvinReading = Double(d.temperatureAndTintValues(for: d.deviceWhiteBalanceGains).temperature)
+            lensPositionReading = d.lensPosition
+        }
+
+        var w: Set<CameraWarning> = []
+        if droppedFrames > 0 && isRecording { w.insert(.droppedFrames) }
+        let thermal = ProcessInfo.processInfo.thermalState
+        if thermal == .serious || thermal == .critical { w.insert(.hot) }
+        let battery = UIDevice.current.batteryLevel
+        if battery >= 0 && battery < 0.15 && UIDevice.current.batteryState != .charging { w.insert(.lowBattery) }
+        if let p = appliedPreset {
+            let perMinute = Self.bytesPerMinute(p)
+            storageMinutesLeft = perMinute > 0 ? Int(Double(TakeStore.freeBytes) / perMinute) : 0
+            if storageMinutesLeft < 10 { w.insert(.lowStorage) }
+            if p.exposure.mode == .auto, let d = currentDevice, d.iso >= d.activeFormat.maxISO * 0.9 { w.insert(.lowLight) }
+            if let horizon = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture {
+                let landscapeHeld = horizon == 0 || horizon == 180
+                if landscapeHeld != (p.format.orientation == .landscape) { w.insert(.orientation) }
+            }
+        }
+        if AVCaptureDevice.activeMicrophoneMode == .voiceIsolation { w.insert(.voiceIsolation) }
+
+        if isRecording, let sidecar {
+            for added in w.subtracting(warnings) where added != .droppedFrames {
+                sidecar.warning(added.rawValue, Self.warningText(added, minutes: storageMinutesLeft))
+            }
+        }
+        if w != warnings { warnings = w }
+    }
+
+    static func warningText(_ w: CameraWarning, minutes: Int) -> String {
+        switch w {
+        case .droppedFrames: return "Frames dropped"
+        case .hot: return "Phone is getting hot"
+        case .lowStorage: return "\(minutes) min of storage left"
+        case .lowBattery: return "Battery under 15%"
+        case .lowLight: return "Low light: ISO raised to keep the frame rate"
+        case .orientation: return "Phone is held differently from the preset's orientation"
+        case .voiceIsolation: return "Voice Isolation is on"
+        }
+    }
+
+    /// Video + audio bytes per minute for a preset.
+    static func bytesPerMinute(_ p: Preset) -> Double {
+        let audioMbps: Double = p.audio.format == .pcm
+            ? Double(p.audio.sampleRate * p.audio.bitDepth * 2) / 1_000_000
+            : Double(p.audio.aacKbps) / 1000
+        return (p.format.mbps + audioMbps) * 1_000_000 / 8 * 60
+    }
+
+    // MARK: - Zebras (data queue)
+
+    private func makeZebra(from sample: CMSampleBuffer) {
+        guard let pb = CMSampleBufferGetImageBuffer(sample) else { return }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return }
+        let width = CVPixelBufferGetWidthOfPlane(pb, 0)
+        let height = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        let tenBit = CVPixelBufferGetPixelFormatType(pb) == CameraCapabilities.tenBit
+        let step = 6
+        let mw = width / step, mh = height / step
+        guard mw > 0, mh > 0 else { return }
+        // Video-range luma: 16…235 (8-bit) or 64…940 (10-bit).
+        let t = zebraThreshold / 100
+        let limit8 = UInt8(min(255, 16 + 219 * t))
+        let limit10 = UInt16(min(1023, 64 + 876 * t))
+        var rgba = [UInt8](repeating: 0, count: mw * mh * 4)
+        var any = false
+        for my in 0..<mh {
+            let row = base.advanced(by: my * step * rowBytes)
+            for mx in 0..<mw {
+                let x = mx * step
+                let over: Bool
+                if tenBit {
+                    let v = row.load(fromByteOffset: x * 2, as: UInt16.self) >> 6
+                    over = v >= limit10
+                } else {
+                    over = row.load(fromByteOffset: x, as: UInt8.self) >= limit8
+                }
+                if over {
+                    any = true
+                    let stripe = ((mx + my) / 3) % 2 == 0
+                    let i = (my * mw + mx) * 4
+                    let c: UInt8 = stripe ? 255 : 0
+                    rgba[i] = c; rgba[i + 1] = c; rgba[i + 2] = c; rgba[i + 3] = 170
+                }
+            }
+        }
+        guard any else {
+            DispatchQueue.main.async { if self.zebraImage != nil { self.zebraImage = nil } }
             return
         }
-
-        session.beginConfiguration()
-        session.sessionPreset = .inputPriority
-        session.automaticallyConfiguresCaptureDeviceForWideColor = false
-
-        if audioInput == nil, let mic = AVCaptureDevice.default(for: .audio),
-           let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
-            session.addInput(input)
-            audioInput = input
+        let image: CGImage? = rgba.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: mw, height: mh, bitsPerComponent: 8,
+                                      bytesPerRow: mw * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            return ctx.makeImage()
         }
-
-        if videoInput?.device != device {
-            let old = videoInput
-            if let old { session.removeInput(old) }
-            if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
-                session.addInput(input)
-                videoInput = input
-            } else if let old, session.canAddInput(old) {
-                session.addInput(old)
-            }
-        }
-
-        if !session.outputs.contains(movieOutput), session.canAddOutput(movieOutput) {
-            session.addOutput(movieOutput)
-        }
-
-        let summary = applyFormat(to: device, zoom: zoom ?? 1)
-        configureConnections()
-        session.commitConfiguration()
-
-        let lensID = available.first(where: { $0.deviceID == device.uniqueID && $0.zoom == (zoom ?? 1) })?.id
-            ?? available.first(where: { $0.deviceID == device.uniqueID })?.id
-        DispatchQueue.main.async {
-            self.side = side
-            self.lenses = available
-            self.currentLensID = lensID
-            self.zoomFactor = zoom ?? 1
-            self.formatSummary = summary
-            self.currentDevice = device
-            self.updateRotationCoordinator()
-            self.updatePreviewMirroring()
-        }
-    }
-
-    /// Picks the best format for the chosen resolution / frame rate and applies it.
-    private func applyFormat(to device: AVCaptureDevice, zoom: CGFloat) -> String {
-        let wantFPS = capture.frameRate.rawValue
-        guard let best = Self.bestFormat(for: device, height: capture.resolution.height,
-                                         fps: wantFPS, hdr: capture.hdr) else {
-            return "Auto"
-        }
-        let format = best.0
-        let fps = best.1
-        do {
-            try device.lockForConfiguration()
-            device.activeFormat = format
-            let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
-            device.activeVideoMinFrameDuration = duration
-            device.activeVideoMaxFrameDuration = duration
-            let wantsHDR = capture.hdr && format.supportedColorSpaces.contains(.HLG_BT2020)
-            if wantsHDR {
-                device.activeColorSpace = .HLG_BT2020
-            } else if format.supportedColorSpaces.contains(.sRGB) {
-                device.activeColorSpace = .sRGB
-            }
-            device.videoZoomFactor = min(max(zoom, device.minAvailableVideoZoomFactor), format.videoMaxZoomFactor)
-            if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
-            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
-            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
-                device.whiteBalanceMode = .continuousAutoWhiteBalance
-            }
-            device.unlockForConfiguration()
-        } catch {
-            return "Auto"
-        }
-        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        let res = dims.height >= 2160 ? "4K" : "\(dims.height)p"
-        let hdr = (capture.hdr && device.activeColorSpace == .HLG_BT2020) ? " · HDR" : ""
-        let codec = (capture.codec == .hevc || capture.hdr) ? "HEVC" : "H.264"
-        return "\(res) · \(fps) · \(codec)\(hdr)"
-    }
-
-    static func bestFormat(for device: AVCaptureDevice, height: Int32, fps: Int, hdr: Bool)
-        -> (AVCaptureDevice.Format, Int)? {
-        let eightBit = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        let tenBit = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-
-        func supports(_ f: AVCaptureDevice.Format, _ rate: Int) -> Bool {
-            f.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= Double(rate) + 0.01 && $0.maxFrameRate >= Double(rate) - 0.01
-            }
-        }
-        func maxRate(_ f: AVCaptureDevice.Format) -> Double {
-            f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
-        }
-
-        let usable = device.formats.filter {
-            let sub = CMFormatDescriptionGetMediaSubType($0.formatDescription)
-            return sub == eightBit || sub == tenBit
-        }
-        let sixteenNine = usable.filter {
-            let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-            return Int(d.width) * 9 == Int(d.height) * 16
-        }
-        let pool = sixteenNine.isEmpty ? usable : sixteenNine
-
-        // Lower score is better.
-        func score(_ f: AVCaptureDevice.Format) -> Int {
-            let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
-            var s = 0
-            if hdr {
-                if !(sub == tenBit && f.supportedColorSpaces.contains(.HLG_BT2020)) { s += 100 }
-            } else if sub != eightBit {
-                s += 100
-            }
-            if f.isVideoBinned { s += 10 }
-            s += Int(maxRate(f)) / 30   // prefer formats not built for very high frame rates
-            return s
-        }
-
-        func pick(height h: Int32?, rate: Int) -> AVCaptureDevice.Format? {
-            pool.filter { f in
-                let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-                return (h == nil || d.height == h!) && supports(f, rate)
-            }
-            .min { score($0) < score($1) }
-        }
-
-        if let f = pick(height: height, rate: fps) { return (f, fps) }
-        if let f = pick(height: height, rate: 30) { return (f, 30) }
-        if let f = pick(height: 1080, rate: fps) { return (f, fps) }
-        // Last resort: the largest format that does 30 fps.
-        let largest = pool.filter { supports($0, 30) }.max {
-            CMVideoFormatDescriptionGetDimensions($0.formatDescription).height
-                < CMVideoFormatDescriptionGetDimensions($1.formatDescription).height
-        }
-        if let f = largest { return (f, 30) }
-        return nil
-    }
-
-    private func configureConnections() {
-        guard let conn = movieOutput.connection(with: .video) else { return }
-        if conn.isVideoMirroringSupported {
-            conn.automaticallyAdjustsVideoMirroring = false
-            conn.isVideoMirrored = (videoInput?.device.position == .front) && capture.mirrorFrontRecording
-        }
-        if conn.isVideoStabilizationSupported {
-            conn.preferredVideoStabilizationMode = capture.stabilization.mode
-        }
-        let codec: AVVideoCodecType = (capture.codec == .hevc || capture.hdr) ? .hevc : .h264
-        if movieOutput.availableVideoCodecTypes.contains(codec) {
-            movieOutput.setOutputSettings([AVVideoCodecKey: codec], for: conn)
-        }
-    }
-
-    // MARK: - Devices
-
-    static func physicalDevices(for side: CameraSide) -> [AVCaptureDevice] {
-        let types: [AVCaptureDevice.DeviceType] = side == .back
-            ? [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera]
-            : [.builtInWideAngleCamera, .builtInTrueDepthCamera]
-        return AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video,
-                                                position: side == .back ? .back : .front).devices
-    }
-
-    /// Lens buttons: every physical rear camera, plus a 2x crop from the main 48MP camera.
-    static func lensOptions(for side: CameraSide) -> [Lens] {
-        let devices = physicalDevices(for: side)
-        guard side == .back else {
-            return devices.prefix(1).map { Lens(deviceID: $0.uniqueID, zoom: 1, label: "1") }
-        }
-        let wide = devices.first { $0.deviceType == .builtInWideAngleCamera }
-        let wideFOV = Double(wide?.activeFormat.videoFieldOfView ?? 70)
-        var result: [(Double, Lens)] = []
-        for d in devices {
-            switch d.deviceType {
-            case .builtInUltraWideCamera:
-                result.append((0.5, Lens(deviceID: d.uniqueID, zoom: 1, label: "0.5")))
-            case .builtInWideAngleCamera:
-                result.append((1, Lens(deviceID: d.uniqueID, zoom: 1, label: "1")))
-                result.append((2, Lens(deviceID: d.uniqueID, zoom: 2, label: "2")))
-            case .builtInTelephotoCamera:
-                let teleFOV = Double(d.activeFormat.videoFieldOfView)
-                let ratio = tan(wideFOV * .pi / 360) / tan(max(teleFOV, 1) * .pi / 360)
-                let rounded = (ratio * 2).rounded() / 2
-                let label = rounded == rounded.rounded() ? String(Int(rounded)) : String(rounded)
-                result.append((rounded, Lens(deviceID: d.uniqueID, zoom: 1, label: label)))
-            default:
-                break
-            }
-        }
-        return result.sorted { $0.0 < $1.0 }.map(\.1)
+        DispatchQueue.main.async { self.zebraImage = image }
     }
 }
 
-// MARK: - Recording delegate
+// MARK: - Sample buffers
 
-extension CameraController: AVCaptureFileOutputRecordingDelegate {
-    func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL,
-                    from connections: [AVCaptureConnection]) {
-        DispatchQueue.main.async { self.recordingStart = Date() }
+extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output === videoOutput {
+            if recorder.state != .idle {
+                recorder.appendVideo(sampleBuffer)
+                if !originPublished, recorder.firstPTS.isValid {
+                    originPublished = true
+                    clockLock.lock()
+                    videoClockOrigin = CMTimeGetSeconds(recorder.firstPTS)
+                    clockLock.unlock()
+                    DispatchQueue.main.async { self.recordingStart = Date() }
+                }
+            }
+            if zebraOn {
+                zebraCounter += 1
+                if zebraCounter % 4 == 0 { makeZebra(from: sampleBuffer) }
+            }
+        } else if output === audioOutput {
+            lastAudioFormat = CMSampleBufferGetFormatDescription(sampleBuffer)
+            recorder.appendAudio(sampleBuffer)
+        }
     }
 
-    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
-                    from connections: [AVCaptureConnection], error: Error?) {
-        var success = true
-        if let error = error as NSError? {
-            success = (error.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) ?? false
-        }
-        let exists = FileManager.default.fileExists(atPath: outputFileURL.path)
-        DispatchQueue.main.async {
-            self.isRecording = false
-            self.recordingStart = nil
-            if success || exists {
-                self.finishedTake = outputFileURL
-            } else {
-                self.errorMessage = error?.localizedDescription ?? "Recording failed."
-            }
-        }
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard output === videoOutput, recorder.state == .recording else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let reason = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut: nil)
+        dataSidecar?.warning("droppedFrame", "dropped by camera: \(reason.map { "\($0)" } ?? "unknown")",
+                             time: recorder.videoTime(of: pts))
+        DispatchQueue.main.async { self.droppedFrames += 1 }
     }
 }

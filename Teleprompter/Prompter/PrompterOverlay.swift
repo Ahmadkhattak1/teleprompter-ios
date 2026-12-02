@@ -1,30 +1,39 @@
 import SwiftUI
 
 /// The text box on top of the camera. In "move" mode you can drag it anywhere
-/// (no edges, it can sit under the camera or even partly off screen) and resize it.
-/// Each orientation keeps its own position.
+/// (no edges: under the camera, right to the screen edge, even partly off screen) and resize it.
+/// Each screen layout keeps its own position. A small bar under the box holds speed, rewind and move.
 struct PrompterOverlay: View {
     @Environment(AppSettings.self) private var settings
     let screen: CGSize
     let layoutKey: LayoutKey
     let engine: PrompterEngine
     let text: String
-    let editing: Bool
+    @Binding var editing: Bool
+    var showBar: Bool = true
 
     /// Frame while a drag is in progress (saved when the finger lifts).
     @State private var liveFrame: CGRect?
     @State private var dragStartFrame: CGRect?
 
-    private var savedFrame: CGRect { settings.layout(for: layoutKey).rect(in: screen) }
+    private var savedFrame: CGRect { settings.box(for: layoutKey).rect(in: screen) }
     private var frame: CGRect { liveFrame ?? savedFrame }
 
     var body: some View {
         let f = frame
-        PrompterTextView(text: text, style: settings.style, engine: engine,
-                         rewindToken: engine.rewindToken, interactive: !editing)
+        PrompterTextView(text: text, config: settings.active.prompter, engine: engine,
+                         rewindToken: engine.rewindToken, backLineToken: engine.backLineToken,
+                         lineStartToken: engine.lineStartToken, interactive: !editing)
             .frame(width: max(f.width, 1), height: max(f.height, 1))
             .overlay {
                 if editing { editChrome }
+            }
+            .overlay(alignment: .bottom) {
+                if showBar {
+                    controlBar
+                        .fixedSize()
+                        .alignmentGuide(.bottom) { d in d[.top] - 6 }
+                }
             }
             .position(x: f.midX, y: f.midY)
             .gesture(moveGesture, including: editing ? .all : .subviews)
@@ -34,9 +43,50 @@ struct PrompterOverlay: View {
             }
     }
 
+    // MARK: Bar under the box
+
+    private var controlBar: some View {
+        HStack(spacing: 2) {
+            barButton(editing ? "checkmark" : "arrow.up.and.down.and.arrow.left.and.right",
+                      tint: editing ? .yellow : .white) { editing.toggle() }
+            if editing {
+                barButton("arrow.uturn.backward") { settings.resetBox(for: layoutKey) }
+            } else {
+                barButton("backward.end.fill") { engine.rewind() }
+                barButton("minus") { changeSpeed(-0.1) }
+                Text(String(format: "%.1f×", settings.active.prompter.speed))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(engine.isPlaying ? .yellow : .white)
+                    .frame(minWidth: 40)
+                barButton("plus") { changeSpeed(0.1) }
+            }
+        }
+        .padding(.horizontal, 4)
+        .background(Capsule().fill(.black.opacity(0.55)))
+    }
+
+    private func barButton(_ system: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func changeSpeed(_ delta: Double) {
+        let v = ((settings.active.prompter.speed + delta) * 10).rounded() / 10
+        settings.active.prompter.speed = min(max(v, 0.1), 10)
+    }
+
+    // MARK: Move / resize
+
     private var editChrome: some View {
         ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: settings.style.cornerRadius)
+            RoundedRectangle(cornerRadius: settings.active.prompter.cornerRadius)
                 .strokeBorder(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                 .allowsHitTesting(false)
             Image(systemName: "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left")
@@ -79,7 +129,7 @@ struct PrompterOverlay: View {
 
     private func commit() {
         if let f = liveFrame {
-            settings.setLayout(NormRect(f, in: screen), for: layoutKey)
+            settings.setBox(NormRect(f, in: screen), for: layoutKey)
         }
         liveFrame = nil
         dragStartFrame = nil
