@@ -345,7 +345,8 @@ struct RecorderView: View {
             }
 
             PrompterOverlay(screen: size, layoutKey: layoutKey, engine: engine,
-                            text: scriptText, editing: $editingLayout, showBar: true)
+                            text: scriptText, editing: $editingLayout, showBar: true,
+                            avoid: panelArea)
 
             if camera.access == .denied {
                 permissionMessage
@@ -391,6 +392,16 @@ struct RecorderView: View {
     }
 
     // MARK: - Layout of the controls
+
+    /// Rough space the record panel takes, so the speed bar doesn't land on it.
+    private var panelArea: EdgeInsets {
+        let compact = camera.isRecording && !chromeVisible
+        switch layoutKey {
+        case .portrait: return EdgeInsets(top: 0, leading: 0, bottom: compact ? 120 : 230, trailing: 0)
+        case .landscapeCameraLeft: return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: compact ? 110 : 230)
+        case .landscapeCameraRight: return EdgeInsets(top: 0, leading: compact ? 110 : 230, bottom: 0, trailing: 0)
+        }
+    }
 
     /// Portrait: bottom. Landscape: the side away from the camera, so the text can hug the lens.
     private var panelAlignment: Alignment {
