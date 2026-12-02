@@ -179,7 +179,7 @@ struct PrompterConfig: Codable, Equatable {
     var font: String = "system"          // system, rounded, serif, mono
     var weight: String = "semibold"      // regular, medium, semibold, bold, heavy
     var lineSpacing: Double = 10
-    var alignment: String = "left"       // left, center
+    var alignment: String = "left"       // left, center, right, justified
     var cornerRadius: Double = 14
     var sidePadding: Double = 14
     /// 0 = no fade at the top.
@@ -288,7 +288,14 @@ extension PrompterConfig {
         }
     }
 
-    var textAlignment: NSTextAlignment { alignment == "center" ? .center : .natural }
+    var textAlignment: NSTextAlignment {
+        switch alignment {
+        case "center": return .center
+        case "right": return .right
+        case "justified": return .justified
+        default: return .left
+        }
+    }
 }
 
 extension UIColor {

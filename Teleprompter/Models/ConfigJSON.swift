@@ -129,7 +129,7 @@ enum ConfigJSON {
         if !["nearLens", "custom"].contains(p.prompter.position) { e.append("\(p.name): prompter.position must be nearLens or custom.") }
         if !["system", "rounded", "serif", "mono"].contains(p.prompter.font) { e.append("\(p.name): prompter.font must be system, rounded, serif or mono.") }
         if !["regular", "medium", "semibold", "bold", "heavy"].contains(p.prompter.weight) { e.append("\(p.name): prompter.weight is not valid.") }
-        if !["left", "center"].contains(p.prompter.alignment) { e.append("\(p.name): prompter.alignment must be left or center.") }
+        if !["left", "center", "right", "justified"].contains(p.prompter.alignment) { e.append("\(p.name): prompter.alignment must be left, center, right or justified.") }
         for (k, v) in p.prompter.boxes where v.count != 4 { e.append("\(p.name): prompter.boxes.\(k) needs 4 numbers.") }
         range("aids.zebraThreshold", p.aids.zebraThreshold, 90, 100)
         range("aids.ghostOpacity", p.aids.ghostOpacity, 0, 1)
