@@ -24,7 +24,8 @@ struct PrompterOverlay: View {
         ZStack {
             PrompterTextView(text: text, config: settings.active.prompter, engine: engine,
                              rewindToken: engine.rewindToken, backLineToken: engine.backLineToken,
-                             lineStartToken: engine.lineStartToken, interactive: !editing)
+                             lineStartToken: engine.lineStartToken, interactive: !editing,
+                             isPlaying: engine.isPlaying)
                 .frame(width: max(f.width, 1), height: max(f.height, 1))
                 .overlay {
                     if editing { editChrome }

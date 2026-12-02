@@ -150,6 +150,7 @@ final class CameraController: NSObject {
             self.zebraThreshold = p.aids.zebraThreshold
         }
         if !p.aids.zebras { zebraImage = nil }
+        if old?.aids.zebras != p.aids.zebras { updateFrameDelivery() }
 
         if isRecording {
             if imageChanged {
@@ -263,6 +264,7 @@ final class CameraController: NSObject {
             }
         }
         session.commitConfiguration()
+        videoOutput.connection(with: .video)?.isEnabled = p.aids.zebras || recorder.state != .idle
 
         applyImageControls(p, ramp: false)
 
@@ -546,8 +548,9 @@ final class CameraController: NSObject {
         clockLock.lock(); videoClockOrigin = nil; clockLock.unlock()
 
         sessionQueue.async {
-            if let conn = self.videoOutput.connection(with: .video), conn.isVideoRotationAngleSupported(angle) {
-                conn.videoRotationAngle = angle
+            if let conn = self.videoOutput.connection(with: .video) {
+                conn.isEnabled = true
+                if conn.isVideoRotationAngleSupported(angle) { conn.videoRotationAngle = angle }
             }
             let landscape = p.format.orientation == .landscape
             let w = Int(landscape ? self.activeDims.w : self.activeDims.h)
@@ -600,6 +603,7 @@ final class CameraController: NSObject {
                         self.sidecar = nil
                         self.finishedTake = url
                         self.resetDataRotation()
+                        self.updateFrameDelivery()
                     }
                 case .failure(let error):
                     DispatchQueue.main.async {
@@ -608,6 +612,7 @@ final class CameraController: NSObject {
                         self.sidecar = nil
                         self.errorMessage = "Recording failed: \(error.localizedDescription)"
                         self.resetDataRotation()
+                        self.updateFrameDelivery()
                     }
                 }
             }
@@ -625,6 +630,15 @@ final class CameraController: NSObject {
         f.fps = FrameRate(rawValue: activeFormatFPS) ?? f.fps
         if activeDims.h < 2160 { f.resolution = .hd1080 }
         return f.mbps
+    }
+
+    /// Full-size frames are only sent to the app while recording or showing zebras.
+    /// The preview doesn't need them, and skipping them saves a lot of power and heat.
+    private func updateFrameDelivery() {
+        let needed = isRecording || (appliedPreset?.aids.zebras ?? false)
+        sessionQueue.async {
+            self.videoOutput.connection(with: .video)?.isEnabled = needed
+        }
     }
 
     /// Seconds on the video clock (first frame = 0).

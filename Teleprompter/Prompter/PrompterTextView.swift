@@ -11,6 +11,7 @@ struct PrompterTextView: UIViewRepresentable {
     let backLineToken: Int
     let lineStartToken: Int
     let interactive: Bool
+    var isPlaying: Bool = false
 
     func makeUIView(context: Context) -> PrompterContainerView {
         let view = PrompterContainerView()
@@ -24,6 +25,7 @@ struct PrompterTextView: UIViewRepresentable {
         view.engine = engine
         view.apply(text: text, config: config)
         view.textView.isUserInteractionEnabled = interactive
+        view.setRunning(isPlaying)
         let (r, b, l) = view.tokens
         if rewindToken != r { view.jump(toLine: 0) }
         if backLineToken != b { view.jump(toLine: max(view.currentLine - 1, 0)) }
@@ -32,7 +34,7 @@ struct PrompterTextView: UIViewRepresentable {
     }
 }
 
-final class PrompterContainerView: UIView {
+final class PrompterContainerView: UIView, UITextViewDelegate {
     let textView = UITextView()
     private let fadeHost = UIView()
     private let fadeMask = CAGradientLayer()
@@ -73,6 +75,7 @@ final class PrompterContainerView: UIView {
         textView.contentInsetAdjustmentBehavior = .never
         textView.textContainer.lineFragmentPadding = 0
         textView.scrollsToTop = false
+        textView.delegate = self
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(textTapped))
         textView.addGestureRecognizer(tap)
@@ -265,8 +268,31 @@ final class PrompterContainerView: UIView {
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
+        link.isPaused = !running
         displayLink = link
         lastTimestamp = 0
+    }
+
+    /// The display link only runs while auto-scrolling, so the screen isn't forced to 120 Hz
+    /// (and the phone doesn't warm up) while the text is still.
+    private var running = false
+    func setRunning(_ on: Bool) {
+        guard on != running else { return }
+        running = on
+        lastTimestamp = 0
+        displayLink?.isPaused = !on
+    }
+
+    /// Keep the current line up to date when you drag the text by hand.
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !running else { return }
+        frameCounter += 1
+        if frameCounter % 4 == 0 { trackLine() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { trackLine() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { trackLine() }
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
