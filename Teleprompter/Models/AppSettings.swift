@@ -55,6 +55,14 @@ final class AppSettings {
             for i in loadedPresets.indices { loadedPresets[i].aids.zebras = false }
             UserDefaults.standard.set(true, forKey: "migrated.zebrasOff")
         }
+        // One-time: tap to stop and no countdown became the defaults.
+        if !UserDefaults.standard.bool(forKey: "migrated.tapStopNoCountdown") {
+            for i in loadedPresets.indices {
+                loadedPresets[i].ui.holdToStop = false
+                loadedPresets[i].prompter.countdownSec = 0
+            }
+            UserDefaults.standard.set(true, forKey: "migrated.tapStopNoCountdown")
+        }
         if !loadedPresets.contains(where: { $0.name == loadedActive }) { loadedActive = loadedPresets[0].name }
 
         presets = loadedPresets

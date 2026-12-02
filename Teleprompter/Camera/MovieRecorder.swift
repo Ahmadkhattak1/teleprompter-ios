@@ -29,12 +29,19 @@ final class MovieRecorder {
     private var lastVideoPTS: CMTime = .invalid
     private var frameDuration = CMTime(value: 1, timescale: 30)
     private(set) var framesWritten = 0
+    /// Frames skipped while waiting for the right size; after a few, the file adopts the size it gets.
+    private var mismatchedFrames = 0
+    private var audioFormat: CMFormatDescription?
+    /// Set when the file had to take the camera's frame size instead of the planned one.
+    var onSizeAdopted: ((Int, Int) -> Void)?
 
     /// Called (on the data queue) when a frame is lost: (time on the video clock, reason).
     var onDroppedFrame: ((Double, String) -> Void)?
 
     func start(_ plan: RecordingPlan, audioFormat: CMFormatDescription?) throws {
         guard state == .idle else { return }
+        self.audioFormat = audioFormat
+        mismatchedFrames = 0
         try? FileManager.default.removeItem(at: plan.url)
         let w = try AVAssetWriter(outputURL: plan.url, fileType: .mov)
         w.shouldOptimizeForNetworkUse = false
@@ -121,8 +128,21 @@ final class MovieRecorder {
         switch state {
         case .waitingForFirstFrame:
             // Only start on a frame of the exact size (rotation may take a frame to apply).
-            guard let pb = CMSampleBufferGetImageBuffer(sample),
-                  CVPixelBufferGetWidth(pb) == plan.width, CVPixelBufferGetHeight(pb) == plan.height else { return }
+            guard let pb = CMSampleBufferGetImageBuffer(sample) else { return }
+            let fw = CVPixelBufferGetWidth(pb), fh = CVPixelBufferGetHeight(pb)
+            if fw != plan.width || fh != plan.height {
+                // Never end up with an empty take: after ~half a second, record what the camera sends.
+                mismatchedFrames += 1
+                guard mismatchedFrames >= 15 else { return }
+                let adopted = RecordingPlan(url: plan.url, width: fw, height: fh, fps: plan.fps, codec: plan.codec,
+                                            mbps: plan.mbps, colour: plan.colour, audio: plan.audio)
+                writer.cancelWriting()
+                reset()
+                do { try start(adopted, audioFormat: audioFormat) } catch { return }
+                onSizeAdopted?(fw, fh)
+                appendVideo(sample)
+                return
+            }
             writer.startSession(atSourceTime: pts)
             firstPTS = pts
             state = .recording

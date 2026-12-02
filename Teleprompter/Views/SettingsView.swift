@@ -51,7 +51,7 @@ struct SettingsView: View {
                 // MARK: Format
                 Section {
                     Picker("Orientation", selection: $settings.active.format.orientation) {
-                        Text("Landscape 16:9").tag(RecordOrientation.landscape)
+                        Text("Horizontal 16:9 (camera on the left)").tag(RecordOrientation.landscape)
                         Text("Vertical 9:16").tag(RecordOrientation.vertical)
                     }
                     Picker("Resolution", selection: $settings.active.format.resolution) {

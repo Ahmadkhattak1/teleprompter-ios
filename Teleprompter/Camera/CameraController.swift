@@ -570,6 +570,9 @@ final class CameraController: NSObject {
             self.dataQueue.async {
                 do {
                     self.originPublished = false
+                    self.recorder.onSizeAdopted = { [weak self] w, h in
+                        self?.dataSidecar?.warning("frameSize", "camera sent \(w)x\(h) instead of \(plan.width)x\(plan.height); recorded as sent", time: 0)
+                    }
                     self.recorder.onDroppedFrame = { [weak self] t, reason in
                         self?.dataSidecar?.warning("droppedFrame", reason, time: t)
                         DispatchQueue.main.async { self?.droppedFrames += 1 }

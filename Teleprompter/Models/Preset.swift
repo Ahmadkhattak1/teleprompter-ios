@@ -175,7 +175,7 @@ struct PrompterConfig: Codable, Equatable {
     /// Custom boxes per screen layout: [x, y, width, height] as fractions of the screen.
     var boxes: [String: [Double]] = [:]
     var mirror: Bool = false
-    var countdownSec: Int = 3
+    var countdownSec: Int = 0
     var font: String = "system"          // system, rounded, serif, mono
     var weight: String = "semibold"      // regular, medium, semibold, bold, heavy
     var lineSpacing: Double = 10
@@ -214,7 +214,7 @@ struct AidsConfig: Codable, Equatable {
 }
 
 struct UIConfig: Codable, Equatable {
-    var holdToStop: Bool = true
+    var holdToStop: Bool = false
     var autoHideSec: Double = 3
     var maxBrightness: Bool = true
     var autoReview: Bool = true

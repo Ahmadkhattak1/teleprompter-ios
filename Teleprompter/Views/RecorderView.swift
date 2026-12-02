@@ -10,7 +10,6 @@ struct RecorderView: View {
     @State private var camera = CameraController()
     @State private var engine = PrompterEngine()
     @State private var layoutKey: LayoutKey = .portrait
-    @State private var orientation = OrientationTracker()
     @State private var editingLayout = false
     @State private var chromeVisible = true
     @State private var sheet: SheetKind?
@@ -35,6 +34,10 @@ struct RecorderView: View {
 
     private var preset: Preset { settings.active }
     private var script: Script? { scripts.script(id: settings.selectedScriptID) }
+    /// Horizontal = camera on your left, charging port on your right. Set by the preset's orientation.
+    private var fixedLayout: LayoutKey {
+        preset.format.orientation == .landscape ? .landscapeCameraLeft : .portrait
+    }
     private var screenFlashOn: Bool {
         preset.ui.screenFlash && preset.camera.position == .front && camera.access == .granted
     }
@@ -102,12 +105,10 @@ struct RecorderView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             camera.start(with: settings.active)
             refreshTakeCount()
-            orientation.start()
-            layoutKey = orientation.layout
+            layoutKey = fixedLayout
             updateBrightness()
         }
-        .onDisappear { orientation.stop() }
-        .onChange(of: orientation.layout) { _, l in
+        .onChange(of: fixedLayout) { _, l in
             withAnimation(.easeInOut(duration: 0.3)) { layoutKey = l }
         }
         .onChange(of: screenFlashOn) { _, _ in updateBrightness() }
