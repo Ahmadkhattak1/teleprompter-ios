@@ -71,7 +71,7 @@ struct PrompterOverlay: View {
     /// Stays clear of the record panel's area and of the screen edges.
     private func barPlacement(for f: CGRect) -> (center: CGPoint, vertical: Bool) {
         let margin: CGFloat = 8, gap: CGFloat = 6
-        let area = CGRect(origin: .zero, size: screen).inset(by: avoid)
+        let area = CGRect(origin: .zero, size: screen).inset(by: UIEdgeInsets(top: avoid.top, left: avoid.leading, bottom: avoid.bottom, right: avoid.trailing))
             .insetBy(dx: margin, dy: margin)
         let row = barSize(vertical: false), col = barSize(vertical: true)
         func clampX(_ x: CGFloat, _ w: CGFloat) -> CGFloat { min(max(x, area.minX + w / 2), max(area.minX + w / 2, area.maxX - w / 2)) }
