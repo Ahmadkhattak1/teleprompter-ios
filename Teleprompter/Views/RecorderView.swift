@@ -38,12 +38,11 @@ struct RecorderView: View {
     private var fixedLayout: LayoutKey {
         preset.format.orientation == .landscape ? .landscapeCameraLeft : .portrait
     }
-    /// Mirror the front preview like a mirror *as you hold the phone*: across the screen's
-    /// long axis in portrait, across the short axis in horizontal. Done here, not by the camera,
-    /// because the camera only knows the app's portrait screen.
+    /// Mirrored front preview: a left-right flip of the portrait screen. (From the device tests: this
+    /// stays a true mirror and upright when the phone is held horizontally too.)
     private var previewFlip: CGSize {
         guard preset.camera.mirrorPreview && preset.camera.position == .front else { return CGSize(width: 1, height: 1) }
-        return layoutKey.isLandscape ? CGSize(width: 1, height: -1) : CGSize(width: -1, height: 1)
+        return CGSize(width: -1, height: 1)
     }
 
     private var screenFlashOn: Bool {

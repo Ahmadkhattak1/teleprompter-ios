@@ -197,7 +197,10 @@ final class CameraController: NSObject {
         let audioChanged = old?.audio != p.audio
         let imageChanged = old?.exposure != p.exposure || old?.whiteBalance != p.whiteBalance || old?.focus != p.focus
 
-        if old?.camera.mirrorPreview != p.camera.mirrorPreview { updatePreviewMirroring() }
+        if old?.camera.mirrorPreview != p.camera.mirrorPreview || old?.format.orientation != p.format.orientation {
+            updatePreviewMirroring()
+            applyPreviewAngle()
+        }
         dataQueue.async {
             self.zebraOn = p.aids.zebras
             self.zebraThreshold = p.aids.zebraThreshold
@@ -734,13 +737,25 @@ final class CameraController: NSObject {
     /// vertical = phone upright; horizontal = camera on your left (charging port on your right).
     /// Cameras differ in how their sensor is mounted (the iPhone 17 front camera is turned compared
     /// with older ones), so the "upright" angle is learned per camera (see calibrateUpright).
+    /// Measured from takes on iPhone 17 Pro Max: front upright 0° (vertical take upright), and 270° made horizontal upside down, so horizontal (camera left) is 90°.
+    /// The front camera faces you, so it turns the opposite way to the back camera.
     private func recordingAngle(for orientation: RecordOrientation) -> CGFloat {
         let up = uprightAngle(for: position)
-        return orientation == .landscape ? Self.norm(up - 90) : up
+        guard orientation == .landscape else { return up }
+        return Self.norm(position == .front ? up + 90 : up - 90)
     }
 
-    /// The app's screen is always portrait, so the preview (and zebra frames) use the upright angle.
-    var previewAngle: CGFloat { uprightAngle(for: position) }
+    /// The app's screen is always portrait, so the preview uses the upright angle. A mirrored front
+    /// preview stays upright however the phone is turned; an unmirrored one would show upside down
+    /// when held horizontally, so it gets a half turn then.
+    var previewAngle: CGFloat {
+        let up = uprightAngle(for: position)
+        let mirrored = appliedPreset?.camera.mirrorPreview ?? true
+        if position == .front, !mirrored, appliedPreset?.format.orientation == .landscape {
+            return Self.norm(up + 180)
+        }
+        return up
+    }
 
     static func norm(_ a: CGFloat) -> CGFloat {
         var x = a.truncatingRemainder(dividingBy: 360)
@@ -753,7 +768,7 @@ final class CameraController: NSObject {
     private func uprightAngle(for side: CameraPosition) -> CGFloat {
         if let v = UserDefaults.standard.object(forKey: "uprightAngle.\(side.rawValue)") as? Double { return CGFloat(v) }
         // Until learned: the square front sensor of iPhone 17 models (iPhone18,x and later) is turned.
-        if side == .front, Self.modelMajor >= 18 { return 180 }
+        if side == .front, Self.modelMajor >= 18 { return 0 }
         return 90
     }
 
