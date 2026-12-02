@@ -1,6 +1,7 @@
 import AVFoundation
 import UIKit
 import Observation
+import CoreMotion
 
 struct MicOption: Identifiable, Hashable {
     let id: String     // "builtin" or the port name
@@ -109,7 +110,13 @@ final class CameraController: NSObject {
             _ = await Self.requestAccess(.audio)
             await MainActor.run {
                 self.access = videoOK ? .granted : .denied
-                if videoOK { self.startMonitoring() }
+                if videoOK {
+                    if self.motion.isDeviceMotionAvailable, !self.motion.isDeviceMotionActive {
+                        self.motion.deviceMotionUpdateInterval = 0.2
+                        self.motion.startDeviceMotionUpdates()
+                    }
+                    self.startMonitoring()
+                }
             }
             guard videoOK else { return }
             self.sessionQueue.async {
@@ -658,6 +665,7 @@ final class CameraController: NSObject {
         dataQueue.async {
             let duration = self.recorder.duration
             let frames = self.recorder.framesWritten
+            let written = self.recorder.writtenSize
             let side = self.dataSidecar
             self.recorder.finish(on: self.dataQueue) { result in
                 self.dataSidecar = nil
@@ -665,7 +673,7 @@ final class CameraController: NSObject {
                 case .success(let url):
                     if p.files.sidecar {
                         side?.write(videoURL: url, duration: duration, frames: frames, codec: codec,
-                                    width: Int(self.frameSizeForSidecar(p).width), height: Int(self.frameSizeForSidecar(p).height),
+                                    width: written.0, height: written.1,
                                     fps: self.activeFormatFPS, requestedMbps: self.requestedMbps(p), audio: p.audio, mic: mic)
                     }
                     DispatchQueue.main.async {
@@ -722,17 +730,60 @@ final class CameraController: NSObject {
         return max(0, CMTimeGetSeconds(CMClockGetTime(clock)) - origin)
     }
 
-    /// Fixed, never guessed from the sensors: horizontal = camera on your left (top of the phone
-    /// to the left, charging port to the right) = 0°; vertical = phone upright = 90°.
+    /// The fixed orientations, never guessed from how the phone is held at the moment:
+    /// vertical = phone upright; horizontal = camera on your left (charging port on your right).
+    /// Cameras differ in how their sensor is mounted (the iPhone 17 front camera is turned compared
+    /// with older ones), so the "upright" angle is learned per camera (see calibrateUpright).
     private func recordingAngle(for orientation: RecordOrientation) -> CGFloat {
-        orientation == .landscape ? 0 : 90
+        let up = uprightAngle(for: position)
+        return orientation == .landscape ? Self.norm(up - 90) : up
     }
 
-    /// The app's screen is always portrait, so the preview (and zebra frames) are always 90°.
-    static let previewAngle: CGFloat = 90
+    /// The app's screen is always portrait, so the preview (and zebra frames) use the upright angle.
+    var previewAngle: CGFloat { uprightAngle(for: position) }
+
+    static func norm(_ a: CGFloat) -> CGFloat {
+        var x = a.truncatingRemainder(dividingBy: 360)
+        if x < 0 { x += 360 }
+        return x
+    }
+
+    /// Rotation that shows this camera's picture upright when the phone is held upright.
+    /// Back cameras are 90°; learned and remembered per camera side.
+    private func uprightAngle(for side: CameraPosition) -> CGFloat {
+        if let v = UserDefaults.standard.object(forKey: "uprightAngle.\(side.rawValue)") as? Double { return CGFloat(v) }
+        // Until learned: the square front sensor of iPhone 17 models (iPhone18,x and later) is turned.
+        if side == .front, Self.modelMajor >= 18 { return 180 }
+        return 90
+    }
+
+    /// "iPhone18,2" -> 18.
+    static let modelMajor: Int = {
+        var info = utsname()
+        uname(&info)
+        let id = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let digits = id.drop { !$0.isNumber }.prefix { $0.isNumber }
+        return Int(digits) ?? 0
+    }()
+
+    @ObservationIgnored private let motion = CMMotionManager()
+
+    /// Learns the upright angle from Apple's rotation coordinator (correct for the way the phone is
+    /// held right now), but only while the phone is clearly standing upright.
+    private func calibrateUpright() {
+        guard let c = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture,
+              let g = motion.deviceMotion?.gravity, abs(g.z) < 0.6, g.y < -0.8 else { return }
+        let up = Self.norm(c)
+        let side = position
+        guard up != uprightAngle(for: side) else { return }
+        UserDefaults.standard.set(Double(up), forKey: "uprightAngle.\(side.rawValue)")
+        NSLog("AYK rot: learned upright angle %.0f for %@ camera", Double(up), side.rawValue)
+        applyPreviewAngle()
+        if !isRecording { resetDataRotation() }
+    }
 
     private func resetDataRotation() {
-        let angle = Self.previewAngle
+        let angle = previewAngle
         sessionQueue.async {
             if let conn = self.videoOutput.connection(with: .video), conn.isVideoRotationAngleSupported(angle) {
                 conn.videoRotationAngle = angle
@@ -745,7 +796,7 @@ final class CameraController: NSObject {
     /// Sets the live picture to the app's fixed portrait angle. Called whenever the preview's
     /// connection may have been (re)created: attach, camera switch, session start.
     func applyPreviewAngle() {
-        let angle = Self.previewAngle
+        let angle = previewAngle
         if let conn = previewLayer?.connection, conn.isVideoRotationAngleSupported(angle), conn.videoRotationAngle != angle {
             conn.videoRotationAngle = angle
         }
@@ -767,9 +818,10 @@ final class CameraController: NSObject {
         rotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview,
                                                   options: [.initial, .new]) { [weak self] c, _ in
             _ = c
-            let angle = Self.previewAngle
             DispatchQueue.main.async {
                 guard let self else { return }
+                let angle = self.previewAngle
+                self.calibrateUpright()
                 if let conn = self.previewLayer?.connection, conn.isVideoRotationAngleSupported(angle) {
                     conn.videoRotationAngle = angle
                 }
@@ -799,6 +851,7 @@ final class CameraController: NSObject {
     }
 
     private func monitorTick() {
+        calibrateUpright()
         // Audio peak (dBFS), held briefly by the system.
         let levels = audioOutput.connections.first?.audioChannels.map(\.peakHoldLevel) ?? []
         audioPeakDB = levels.max() ?? -160

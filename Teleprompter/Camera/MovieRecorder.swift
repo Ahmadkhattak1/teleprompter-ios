@@ -29,6 +29,8 @@ final class MovieRecorder {
     private var lastVideoPTS: CMTime = .invalid
     private var frameDuration = CMTime(value: 1, timescale: 30)
     private(set) var framesWritten = 0
+    /// Pixel size of the file being written (width, height).
+    var writtenSize: (Int, Int) { (plan?.width ?? 0, plan?.height ?? 0) }
     /// Frames skipped while waiting for the right size; after a few, the file adopts the size it gets.
     private var mismatchedFrames = 0
     private var audioFormat: CMFormatDescription?
