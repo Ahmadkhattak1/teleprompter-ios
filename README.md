@@ -34,3 +34,7 @@ With a free Apple ID the app must be re-installed from Xcode every 7 days; with 
 - `Teleprompter/Prompter` — the scrolling text (UITextView + display link) and the draggable box.
 - `Teleprompter/Views` — main recorder screen, settings, scripts, review / takes.
 - `Teleprompter/Models` — settings, scripts, takes storage.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
