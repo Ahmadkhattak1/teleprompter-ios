@@ -4,20 +4,23 @@ A teleprompter camera app for iPhone (iOS 18 or later), built with SwiftUI and A
 
 ## What it does
 
-- **Text box you can put anywhere.** Tap the move button (four arrows), then drag the box anywhere on screen, including right under the camera / Dynamic Island, or partly off the edge. Drag the yellow corner to resize. Portrait, landscape-camera-left and landscape-camera-right each remember their own position, so in landscape you can park the text right beside the lens for a real eye-line. The undo-arrow button resets the box for the current orientation.
-- **Text styling:** size, font (SF Pro, rounded, serif, mono), weight, line spacing, alignment, text color, background color and opacity, corner radius, side padding, top and bottom fade, start line, mirrored text for glass prompter rigs. Settings open as a half sheet so you see changes live.
-- **Scrolling:** speed with + / − on screen. "Start scrolling with recording" links the text to the record button (with an optional delay); turn it off to start the text yourself with play. Drag or flick the text by hand at any time, even while recording and while it auto-scrolls.
-- **Scripts:** add, edit, paste from clipboard, import .txt / .rtf files, swipe to delete.
-- **Camera:** front and back, every rear lens (0.5×, 1×, 2× crop, telephoto), pinch to zoom. 4K by default at 24/25/30/60 fps, HEVC or H.264, optional HDR, stabilization off / standard / cinematic. The best matching camera format is picked automatically.
-- **Front camera mirroring:** the recorded video is *not* mirrored by default; turn on "Mirror the recorded video" if you want it. The live preview can be mirrored or not separately.
-- **Review:** after each take you can watch it, Save (moves it into Photos), Discard, or keep it for Later. Unsaved takes stay in the film button until you deal with them.
-- Volume buttons / Camera Control start and stop recording. Tap the camera picture to hide or show the controls. The screen never sleeps on the recording screen.
+- **Text box you can put anywhere.** Tap the move button under the text, then drag the box anywhere, including right under the camera or partly off the edge, and drag the yellow corner to resize. Portrait and horizontal each remember their own spot, so in horizontal you can park the text right beside the lens for a natural eye-line.
+- **Horizontal or vertical.** Pick Horizontal 16:9 (camera on your left, charging port on your right) or Vertical 9:16 in Settings. The text and buttons turn to match and the script always scrolls top to bottom as you read it.
+- **Text styling with a live preview:** size, font, weight, line spacing, words per line, alignment (left, centre, right, justified), colours, background opacity, corner radius, side padding, top and bottom fade, reading line, mirrored text for glass rigs.
+- **Scrolling:** tap the text to start or pause, set the speed with the big + / − buttons under the text, drag the text by hand any time (even while recording). Scrolling can start with the record button or run on its own. Optional **voice pacing** scrolls only while you speak and waits when you stop, in any language, fully on the phone.
+- **Scripts:** add, edit, paste, import .txt / .rtf, swipe to delete.
+- **Recording:** front and back cameras and every physical rear lens (no digital zoom), up to 4K 60, HEVC or H.264 at an exact bitrate, constant frame rate, SDR (Rec.709) or HDR (HLG), 48 kHz / 24-bit PCM audio with processing off. Recordings are never mirrored; the preview mirror is optional.
+- **Camera controls:** exposure, white balance and focus (auto / lock / manual), Lock all, tap to focus, zebras, framing guides, tripod level, audio meter, warnings for heat, storage, battery and low light.
+- **Front screen flash** (off by default): lights your face from the screen in low light.
+- **Review** each take: watch, keep (Photos or Files), discard, or leave for later. A sidecar .json logs settings, script and prompter events on the video clock.
+- **Presets** and full settings as JSON (schema `aykcam/1`) with check, apply, import and export.
+- Tap the record button to start and stop, or use the volume buttons, Camera Control, or a Bluetooth page-turner / keyboard.
 
 ## Build and install (Mac with Xcode)
 
 1. Install **Xcode 16 or newer** from the Mac App Store (Xcode 26 recommended for iOS 26 phones).
 2. Clone this repo and open `AYKTeleprompter.xcodeproj`.
-3. Click the project in the sidebar → target **AYKTeleprompter** → **Signing & Capabilities** → pick your **Team** (your Apple ID). If Xcode says the bundle identifier is taken, change `com.ahmadkhattak.AYKTeleprompter` to anything unique.
+3. Click the project in the sidebar → target **AYKTeleprompter** → **Signing & Capabilities** → pick your **Team** (your Apple ID). If Xcode says the bundle identifier is taken, change the bundle identifier (`com.ahmadkhattak.AYKTeleprompter`) to something unique, such as `com.yourname.AYKTeleprompter`.
 4. Plug in the iPhone (or use the same Wi-Fi), choose it as the run destination at the top, and press **Run** (⌘R).
 5. First time only, on the iPhone:
    - Settings → Privacy & Security → **Developer Mode** → on (the phone restarts).
